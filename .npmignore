@@ -1,6 +1,7 @@
 # Source files (not needed in published package)
 src/
 tsconfig.json
+uselab.json
 tsconfig.scripts.json
 tsup.config.ts
 
@@ -40,6 +41,11 @@ yarn-error.log*
 
 # Documentation (keep README.md)
 docs/
+
+# License files (should be included)
+!LICENSE.md
+!LICENSE*
+!license*
 
 # Test files
 test/

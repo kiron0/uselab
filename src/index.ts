@@ -5,7 +5,6 @@ import { Command } from "commander";
 import { CLI_CONFIG } from "./config";
 import { installHook } from "./install";
 
-// Graceful shutdown handling
 const gracefulShutdown = (signal: string) => {
   console.log();
   console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
@@ -14,12 +13,10 @@ const gracefulShutdown = (signal: string) => {
   process.exit(0);
 };
 
-// Handle different interruption signals
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGQUIT", () => gracefulShutdown("SIGQUIT"));
 
-// Handle uncaught exceptions
 process.on("uncaughtException", (error) => {
   console.log();
   console.log(chalk.red("❌ An unexpected error occurred:"));
@@ -31,7 +28,6 @@ process.on("uncaughtException", (error) => {
   process.exit(1);
 });
 
-// Handle unhandled promise rejections
 process.on("unhandledRejection", (reason) => {
   console.log();
   console.log(chalk.red("❌ An unexpected error occurred:"));
@@ -59,7 +55,6 @@ program
   .option("-c, --cwd <path>", "Working directory", process.cwd())
   .action(async (hook: string | undefined, options: any) => {
     try {
-      // If no hook name is provided, show instructions
       if (!hook) {
         console.log(chalk.blue("📚 UseKit Hook Installer"));
         console.log();
@@ -85,7 +80,6 @@ program
         console.log(chalk.gray("Or visit the registry:"));
         console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
 
-        // Thank you message
         console.log();
         console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
         console.log(chalk.gray("Happy coding! 🚀"));
@@ -102,7 +96,6 @@ program
     } catch (error) {
       console.error(chalk.red(`Error: ${error}`));
 
-      // Thank you message even on error
       console.log();
       console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
       console.log(chalk.gray("Happy coding! 🚀"));
@@ -120,7 +113,6 @@ program
       const { getConfig, saveConfig, getHooksDir } = await import("./utils");
       const cwd = options.cwd;
 
-      // Check if we're in a valid project directory
       const { fileExists } = await import("./utils");
       const packageJsonPath = require("path").join(cwd, "package.json");
 
@@ -144,7 +136,6 @@ program
         );
         console.log(chalk.gray(`Hooks directory: ${hooksDir}`));
 
-        // Thank you message
         console.log();
         console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
         console.log(chalk.gray("Happy coding! 🚀"));
@@ -165,7 +156,6 @@ program
         ),
       );
 
-      // Thank you message
       console.log();
       console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
       console.log(chalk.gray("Happy coding! 🚀"));
@@ -173,7 +163,6 @@ program
     } catch (error) {
       console.error(chalk.red(`Error: ${error}`));
 
-      // Thank you message even on error
       console.log();
       console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
       console.log(chalk.gray("Happy coding! 🚀"));
@@ -204,12 +193,10 @@ program
       console.log(chalk.green(`Found ${hooks.length} hooks in registry:`));
       console.log();
 
-      // Sort hooks alphabetically
       const sortedHooks = hooks.sort((a: any, b: any) =>
         a.name.localeCompare(b.name),
       );
 
-      // Display hooks in a nice format
       sortedHooks.forEach((hook: any) => {
         const title = hook.title || hook.name;
         const description = hook.description || "No description available";
@@ -230,7 +217,6 @@ program
       console.log(chalk.gray("Or visit the registry:"));
       console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
 
-      // Thank you message
       console.log();
       console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
       console.log(chalk.gray("Happy coding! 🚀"));
@@ -240,7 +226,6 @@ program
       console.log(chalk.gray("Visit the registry to see all available hooks:"));
       console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
 
-      // Thank you message even on error
       console.log();
       console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
       console.log(chalk.gray("Happy coding! 🚀"));
@@ -249,12 +234,10 @@ program
     }
   });
 
-// Handle unknown commands
 program.on("command:*", () => {
   console.error(chalk.red(`Invalid command: ${program.args.join(" ")}`));
   console.log(chalk.yellow("See --help for a list of available commands."));
 
-  // Thank you message
   console.log();
   console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
   console.log(chalk.gray("Happy coding! 🚀"));
@@ -262,7 +245,6 @@ program.on("command:*", () => {
   process.exit(1);
 });
 
-// Handle errors
 program.exitOverride();
 
 try {
@@ -273,7 +255,6 @@ try {
   }
   console.error(chalk.red(`Error: ${error.message}`));
 
-  // Thank you message even on error
   console.log();
   console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
   console.log(chalk.gray("Happy coding! 🚀"));

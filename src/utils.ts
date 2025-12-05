@@ -14,7 +14,7 @@ export interface InstallOptions {
 }
 
 export async function getConfig(cwd: string): Promise<Config> {
-  const configPath = path.join(cwd, "uselab.json");
+  const configPath = path.join(cwd, `${CLI_CONFIG.name}.json`);
 
   if (await fs.pathExists(configPath)) {
     const config = await fs.readJson(configPath);
@@ -25,7 +25,7 @@ export async function getConfig(cwd: string): Promise<Config> {
 }
 
 export async function saveConfig(config: Config, cwd: string): Promise<void> {
-  const configPath = path.join(cwd, "uselab.json");
+  const configPath = path.join(cwd, `${CLI_CONFIG.name}.json`);
   await fs.writeJson(configPath, config, { spaces: 2 });
 }
 
@@ -36,13 +36,11 @@ export async function getHooksDir(cwd: string): Promise<string> {
     return path.resolve(cwd, config.hooksDir);
   }
 
-  // Check if src directory exists
   const srcDir = path.join(cwd, "src");
   if (await fs.pathExists(srcDir)) {
     return path.join(srcDir, "hooks");
   }
 
-  // Default to hooks directory in root
   return path.join(cwd, "hooks");
 }
 
@@ -100,7 +98,6 @@ export async function promptForConfirmation(message: string): Promise<boolean> {
 }
 
 export function validateHookName(hookName: string): boolean {
-  // Accept both camelCase and kebab-case formats
   const camelCaseRegex = /^[a-z][a-zA-Z0-9]*$/;
   const kebabCaseRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -108,7 +105,6 @@ export function validateHookName(hookName: string): boolean {
 }
 
 export function formatHookName(hookName: string): string {
-  // Convert camelCase to kebab-case
   return hookName
     .replace(/([a-z])([A-Z])/g, "$1-$2")
     .replace(/[\s_]+/g, "-")
@@ -143,6 +139,173 @@ export async function fetchRegistryIndex(): Promise<any> {
   } catch (error) {
     throw new Error(`Failed to fetch registry index: ${error}`);
   }
+}
+
+function levenshteinDistance(str1: string, str2: string): number {
+  const m = str1.length;
+  const n = str2.length;
+  const dp: number[][] = [];
+
+  for (let i = 0; i <= m; i++) {
+    dp[i] = [i];
+  }
+  for (let j = 0; j <= n; j++) {
+    dp[0][j] = j;
+  }
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      if (str1[i - 1] === str2[j - 1]) {
+        dp[i][j] = dp[i - 1][j - 1];
+      } else {
+        dp[i][j] = Math.min(
+          dp[i - 1][j] + 1,
+          dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + 1,
+        );
+      }
+    }
+  }
+
+  return dp[m][n];
+}
+
+function calculateSimilarity(str1: string, str2: string): number {
+  const maxLen = Math.max(str1.length, str2.length);
+  if (maxLen === 0) return 1;
+  const distance = levenshteinDistance(str1, str2);
+  return 1 - distance / maxLen;
+}
+
+function isSubstringMatch(searchTerm: string, hookName: string): boolean {
+  const hookParts = hookName.split("-");
+  const searchLower = searchTerm.toLowerCase();
+
+  for (const part of hookParts) {
+    if (part.includes(searchLower) || searchLower.includes(part)) {
+      return true;
+    }
+    if (part.length >= searchLower.length - 2) {
+      for (let i = 0; i <= part.length - searchLower.length + 2; i++) {
+        const substring = part.substring(i, i + searchLower.length + 2);
+        const similarity = calculateSimilarity(searchLower, substring);
+        if (similarity > 0.6) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+export function findSimilarHooks(
+  searchTerm: string,
+  allHooks: any[],
+  maxResults: number = 5,
+): any[] {
+  const normalizedSearch = searchTerm.toLowerCase();
+  const searchWithoutPrefix = normalizedSearch.startsWith("use-")
+    ? normalizedSearch.substring(4)
+    : normalizedSearch;
+  const results: Array<{ hook: any; score: number }> = [];
+
+  for (const hook of allHooks) {
+    const hookName = (hook.name || "").toLowerCase();
+    const hookWithoutPrefix = hookName.startsWith("use-")
+      ? hookName.substring(4)
+      : hookName;
+    const hookParts = hookName.split("-");
+    const hookPartsWithoutUse = hookParts.filter((p: string) => p !== "use");
+    let score = 0;
+
+    if (hookName === normalizedSearch) {
+      score = 1000;
+    } else if (hookWithoutPrefix === searchWithoutPrefix) {
+      score = 900;
+    } else if (hookName.startsWith(normalizedSearch)) {
+      score = 500 + (normalizedSearch.length / hookName.length) * 100;
+    } else if (hookWithoutPrefix.startsWith(searchWithoutPrefix)) {
+      score =
+        450 + (searchWithoutPrefix.length / hookWithoutPrefix.length) * 100;
+    } else if (hookName.includes(normalizedSearch)) {
+      score = 400 + (normalizedSearch.length / hookName.length) * 50;
+    } else if (hookWithoutPrefix.includes(searchWithoutPrefix)) {
+      score =
+        350 + (searchWithoutPrefix.length / hookWithoutPrefix.length) * 50;
+    } else {
+      let bestSimilarity = 0;
+      let bestPartMatch = "";
+
+      const fullSimilarity = calculateSimilarity(
+        searchWithoutPrefix,
+        hookWithoutPrefix,
+      );
+      bestSimilarity = Math.max(bestSimilarity, fullSimilarity);
+
+      for (const part of hookPartsWithoutUse) {
+        const partSimilarity = calculateSimilarity(searchWithoutPrefix, part);
+        if (partSimilarity > bestSimilarity) {
+          bestSimilarity = partSimilarity;
+          bestPartMatch = part;
+        }
+
+        if (
+          part.includes(searchWithoutPrefix) ||
+          searchWithoutPrefix.includes(part)
+        ) {
+          const matchRatio =
+            Math.min(part.length, searchWithoutPrefix.length) /
+            Math.max(part.length, searchWithoutPrefix.length);
+          const substringScore = 0.7 + matchRatio * 0.3;
+          if (substringScore > bestSimilarity) {
+            bestSimilarity = substringScore;
+            bestPartMatch = part;
+          }
+        }
+
+        if (part.length >= searchWithoutPrefix.length - 3) {
+          for (
+            let i = 0;
+            i <= part.length - searchWithoutPrefix.length + 3;
+            i++
+          ) {
+            const substring = part.substring(
+              i,
+              Math.min(i + searchWithoutPrefix.length + 3, part.length),
+            );
+            const substringSimilarity = calculateSimilarity(
+              searchWithoutPrefix,
+              substring,
+            );
+            if (substringSimilarity > bestSimilarity) {
+              bestSimilarity = substringSimilarity;
+              bestPartMatch = part;
+            }
+          }
+        }
+      }
+
+      if (bestSimilarity > 0.3) {
+        if (bestSimilarity > 0.8) {
+          score = 400 + bestSimilarity * 200;
+        } else if (bestSimilarity > 0.6) {
+          score = 250 + bestSimilarity * 150;
+        } else {
+          score = 100 + bestSimilarity * 150;
+        }
+      }
+    }
+
+    if (score > 0) {
+      results.push({ hook, score });
+    }
+  }
+
+  return results
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxResults)
+    .map((item) => item.hook);
 }
 
 export async function installDependencies(

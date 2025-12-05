@@ -4,21 +4,22 @@ import path from "path";
 
 import { CLI_CONFIG } from "./config";
 import {
+  InstallOptions,
   ensureHooksDir,
+  fetchRegistryIndex,
   fetchRegistryItem,
   fileExists,
+  findSimilarHooks,
   formatHookName,
   getHooksDir,
   hasNextDependency,
   installDependencies,
-  InstallOptions,
   promptForConfirmation,
   removeUseClientDirective,
   validateHookName,
   writeFile,
 } from "./utils";
 
-// Graceful shutdown for installation process
 const gracefulInstallationShutdown = () => {
   console.log();
   console.log(chalk.yellow("⏹️  Installation interrupted"));
@@ -28,7 +29,6 @@ const gracefulInstallationShutdown = () => {
   process.exit(0);
 };
 
-// Handle interruption during installation
 process.on("SIGINT", gracefulInstallationShutdown);
 process.on("SIGTERM", gracefulInstallationShutdown);
 process.on("SIGQUIT", gracefulInstallationShutdown);
@@ -37,7 +37,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
   const cwd = options.cwd || process.cwd();
   const hookName = formatHookName(options.hook);
 
-  // Validate hook name
   if (!validateHookName(hookName)) {
     console.error(chalk.red(`Invalid hook name: ${options.hook}`));
     console.error(
@@ -48,7 +47,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
     process.exit(1);
   }
 
-  // Check if we're in a valid project directory
   const packageJsonPath = path.join(cwd, "package.json");
   if (!(await fileExists(packageJsonPath))) {
     console.error(
@@ -59,20 +57,16 @@ export async function installHook(options: InstallOptions): Promise<void> {
     process.exit(1);
   }
 
-  // Get hooks directory
   const hooksDir = await getHooksDir(cwd);
 
-  // Create hooks directory if it doesn't exist
   await ensureHooksDir(hooksDir);
 
-  // Fetch hook from registry
   const spinner = ora(`Fetching ${hookName} from registry...`).start();
 
   try {
     const registryItem = await fetchRegistryItem(hookName);
     spinner.succeed(`Fetched ${hookName} from registry`);
 
-    // Check if hook files already exist
     const hookFiles = registryItem.files || [];
     const existingFiles: string[] = [];
 
@@ -83,7 +77,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
       }
     }
 
-    // Handle existing files
     if (existingFiles.length > 0) {
       if (options.overwrite) {
         console.log(chalk.yellow("Overwriting existing files..."));
@@ -106,10 +99,8 @@ export async function installHook(options: InstallOptions): Promise<void> {
       }
     }
 
-    // Install hook files
     spinner.start("Installing hook files...");
 
-    // Check if Next.js is installed in the project
     const hasNext = await hasNextDependency(cwd);
 
     for (const file of hookFiles) {
@@ -118,15 +109,12 @@ export async function installHook(options: InstallOptions): Promise<void> {
       if (file.content) {
         let content = file.content;
 
-        // Remove "use client" directive if Next.js is not installed
         if (!hasNext) {
           content = removeUseClientDirective(content);
         }
 
         await writeFile(targetPath, content);
       } else {
-        // If no content provided, we would need to fetch the actual file
-        // For now, we'll skip files without content
         console.log(
           chalk.yellow(`Skipping ${file.path} - no content provided`),
         );
@@ -135,7 +123,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
 
     spinner.succeed("Hook files installed successfully");
 
-    // Install dependencies if any
     const dependencies = registryItem.dependencies || [];
     const devDependencies = registryItem.devDependencies || [];
 
@@ -164,7 +151,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
       }
     }
 
-    // Success message
     console.log(chalk.green(`\n✅ Hook "${hookName}" installed successfully!`));
     console.log(chalk.gray(`\nFiles installed to: ${hooksDir}`));
 
@@ -187,7 +173,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
       ),
     );
 
-    // Success message
     console.log();
     console.log(chalk.green("🎉 Installation completed successfully!"));
     console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
@@ -196,10 +181,48 @@ export async function installHook(options: InstallOptions): Promise<void> {
   } catch (error) {
     spinner.fail(`Failed to install ${hookName}`);
 
-    // Check if it's a "not found" error
     if (error instanceof Error && error.message.includes("not found")) {
       console.error(chalk.red(`Hook '${hookName}' not found in the registry.`));
       console.log();
+
+      try {
+        const searchSpinner = ora("Searching for similar hooks...").start();
+        const registry = await fetchRegistryIndex();
+        const allHooks = registry.items || [];
+        searchSpinner.stop();
+
+        const similarHooks = findSimilarHooks(hookName, allHooks, 5);
+
+        if (similarHooks.length > 0) {
+          console.log(chalk.yellow("Did you mean one of these?"));
+          console.log();
+          similarHooks.forEach((hook: any, index: number) => {
+            const title = hook.title || hook.name;
+            const description = hook.description || "";
+            console.log(
+              chalk.cyan(`  ${index + 1}. ${hook.name}`) +
+                (title !== hook.name ? chalk.gray(` - ${title}`) : ""),
+            );
+            if (description && description !== title) {
+              console.log(chalk.gray(`     ${description}`));
+            }
+          });
+          console.log();
+          console.log(
+            chalk.gray(
+              `Install with: npx ${CLI_CONFIG.packageName} add <hook-name>`,
+            ),
+          );
+          console.log();
+        } else {
+          console.log(chalk.gray("No similar hooks found."));
+          console.log();
+        }
+      } catch (searchError) {
+        console.log(chalk.gray("Unable to search for similar hooks."));
+        console.log();
+      }
+
       console.log(chalk.gray("Available options:"));
       console.log(chalk.cyan("  • Check the spelling of the hook name"));
       console.log(
@@ -213,7 +236,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
       console.log(chalk.gray("Or visit the registry:"));
       console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
 
-      // Thank you message
       console.log();
       console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
       console.log(chalk.gray("Happy coding! 🚀"));
@@ -221,7 +243,6 @@ export async function installHook(options: InstallOptions): Promise<void> {
     } else {
       console.error(chalk.red(`Error: ${error}`));
 
-      // Thank you message even on error
       console.log();
       console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
       console.log(chalk.gray("Happy coding! 🚀"));
