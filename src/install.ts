@@ -522,14 +522,14 @@ export async function installHook(options: InstallOptions): Promise<void> {
       .split("-")
       .map((part, idx) =>
         idx === 0
-          ? part.charAt(0).toLowerCase() + part.slice(1)
+          ? part.toLowerCase()
           : part.charAt(0).toUpperCase() + part.slice(1),
       )
       .join("");
 
     const firstFile = hookFiles[0]?.path || "";
     const importPath = firstFile
-      ? `./hooks/${path.basename(firstFile)}`
+      ? `./hooks/${path.basename(firstFile, path.extname(firstFile))}`
       : `./hooks/${hookName}`;
 
     console.log(
