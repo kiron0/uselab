@@ -44,7 +44,7 @@ const program = new Command();
 program
   .name(CLI_CONFIG.name)
   .description(CLI_CONFIG.description)
-  .version(CLI_CONFIG.version);
+  .version(CLI_CONFIG.version, "-v, --version", "output the current version");
 
 program
   .command("add")
@@ -53,6 +53,23 @@ program
   .option("-y, --yes", "Skip confirmation prompts")
   .option("--overwrite", "Overwrite existing files")
   .option("-c, --cwd <path>", "Working directory", process.cwd())
+  .addHelpText(
+    "after",
+    `
+Examples:
+  ${CLI_CONFIG.name} add use-counter
+  ${CLI_CONFIG.name} add useToggle
+  ${CLI_CONFIG.name} add use-network-status
+
+Details:
+  [hook]           Hook name; accepts kebab-case or camelCase (e.g., use-counter, use-toggle, use-network-status, useToggle, useCounter)
+  -y, --yes        Skip confirmation prompts (non-interactive)
+  --overwrite      Overwrite existing hook files if they already exist
+  -c, --cwd <path> Working directory for resolving package.json and hooks dir (default: current cwd)
+Note:
+  -y implies overwrite when files exist (non-interactive)
+`,
+  )
   .action(async (hook: string | undefined, options: any) => {
     try {
       if (!hook) {
@@ -65,13 +82,13 @@ program
         console.log();
         console.log(chalk.gray("Examples:"));
         console.log(
-          chalk.cyan(`  npx ${CLI_CONFIG.packageName} add useCounter`),
+          chalk.cyan(`  npx ${CLI_CONFIG.packageName} add use-counter`),
         );
         console.log(
-          chalk.cyan(`  npx ${CLI_CONFIG.packageName} add useToggle`),
+          chalk.cyan(`  npx ${CLI_CONFIG.packageName} add use-toggle`),
         );
         console.log(
-          chalk.cyan(`  npx ${CLI_CONFIG.packageName} add useNetworkStatus`),
+          chalk.cyan(`  npx ${CLI_CONFIG.packageName} add use-network-status`),
         );
         console.log();
         console.log(chalk.gray("See all available hooks:"));
@@ -108,6 +125,22 @@ program
   .command("init")
   .description(`Initialize ${CLI_CONFIG.name} configuration`)
   .option("-c, --cwd <path>", "Working directory", process.cwd())
+  .addHelpText(
+    "after",
+    `
+Examples:
+  ${CLI_CONFIG.name} init
+  ${CLI_CONFIG.name} init --cwd /path/to/project
+
+Details:
+  -c, --cwd <path> Working directory used to locate package.json and write config (default: current cwd)
+
+Behavior:
+  - Creates/updates ${CLI_CONFIG.name}.json with hooks directory path
+  - Determines hooks directory (uses src/hooks if src exists, otherwise hooks/)
+  - Exits if no package.json in cwd
+`,
+  )
   .action(async (options: any) => {
     try {
       const { getConfig, saveConfig, getHooksDir } = await import("./utils");
@@ -175,6 +208,21 @@ program
   .command("list")
   .description("List available hooks")
   .option("-c, --cwd <path>", "Working directory", process.cwd())
+  .addHelpText(
+    "after",
+    `
+Examples:
+  ${CLI_CONFIG.name} list
+  ${CLI_CONFIG.name} list --cwd /path/to/project
+
+Details:
+  -c, --cwd <path> Working directory (default: current cwd)
+
+Behavior:
+  - Fetches registry index from ${CLI_CONFIG.registryUrl}
+  - Prints hook name, title, and description when available
+`,
+  )
   .action(async (options: any) => {
     try {
       const { fetchRegistryIndex } = await import("./utils");
@@ -240,6 +288,23 @@ program
   .requiredOption("-r, --registry <path>", "Path to registry JSON file")
   .requiredOption("-o, --output <path>", "Output directory for built files")
   .option("-c, --cwd <path>", "Working directory", process.cwd())
+  .addHelpText(
+    "after",
+    `
+Examples:
+  ${CLI_CONFIG.name} build --registry registry.json --output dist
+  ${CLI_CONFIG.name} build --registry registry.json --output dist --cwd /path/to/project
+
+Details:
+  -r, --registry <path> Required: path to registry JSON input
+  -o, --output <path>   Required: output directory for built hook JSON files
+  -c, --cwd <path>      Optional working directory (default: current cwd)
+
+Behavior:
+  - Reads registry JSON, validates entries, and emits per-hook JSON files
+  - Outputs to the specified directory, cleaning/overwriting if needed
+`,
+  )
   .action(async (options: any) => {
     try {
       const { buildRegistry } = await import("./build");
@@ -281,7 +346,11 @@ program.exitOverride();
 try {
   program.parse();
 } catch (error: any) {
-  if (error.code === "commander.help") {
+  if (
+    error.code === "commander.help" ||
+    error.code === "commander.helpDisplayed" ||
+    error.code === "commander.version"
+  ) {
     process.exit(0);
   }
   console.error(chalk.red(`Error: ${error.message}`));

@@ -6,6 +6,13 @@ import path from "path";
 import { CLI_CONFIG } from "./config";
 import { Config } from "./types";
 
+const registryIndexCacheState: {
+  data: any | null;
+  promise: Promise<any> | null;
+} = { data: null, promise: null };
+
+const packageManagerCache = new Map<string, string>();
+
 export interface InstallOptions {
   hook: string;
   yes?: boolean;
@@ -128,17 +135,34 @@ export async function fetchRegistryItem(hookName: string): Promise<any> {
 }
 
 export async function fetchRegistryIndex(): Promise<any> {
-  try {
-    const response = await fetch(`${CLI_CONFIG.registryUrl}/k/index.json`);
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch registry index`);
-    }
-
-    return await response.json();
-  } catch (error) {
-    throw new Error(`Failed to fetch registry index: ${error}`);
+  if (registryIndexCacheState.data) {
+    return registryIndexCacheState.data;
   }
+
+  if (registryIndexCacheState.promise) {
+    return registryIndexCacheState.promise;
+  }
+
+  registryIndexCacheState.promise = (async () => {
+    try {
+      const response = await fetch(`${CLI_CONFIG.registryUrl}/k/index.json`);
+
+      if (!response.ok) {
+        throw new Error(`Failed to fetch registry index`);
+      }
+
+      const json = await response.json();
+      registryIndexCacheState.data = json;
+      return json;
+    } catch (error) {
+      registryIndexCacheState.data = null;
+      throw new Error(`Failed to fetch registry index: ${error}`);
+    } finally {
+      registryIndexCacheState.promise = null;
+    }
+  })();
+
+  return registryIndexCacheState.promise;
 }
 
 function levenshteinDistance(str1: string, str2: string): number {
@@ -312,43 +336,45 @@ export async function installDependencies(
   dependencies: string[],
   devDependencies: string[],
   cwd: string,
+  packageManager?: string,
 ): Promise<void> {
   if (dependencies.length === 0 && devDependencies.length === 0) {
     return;
   }
 
-  const packageManager = await getPackageManager(cwd);
+  const manager = packageManager || (await getPackageManager(cwd));
 
   if (dependencies.length > 0) {
-    await runCommand(packageManager, ["add", ...dependencies], cwd);
+    await runCommand(manager, ["add", ...dependencies], cwd);
   }
 
   if (devDependencies.length > 0) {
-    await runCommand(packageManager, ["add", "-D", ...devDependencies], cwd);
+    await runCommand(manager, ["add", "-D", ...devDependencies], cwd);
   }
 }
 
 export async function getPackageManager(cwd: string): Promise<string> {
+  if (packageManagerCache.has(cwd)) {
+    return packageManagerCache.get(cwd) as string;
+  }
+
+  let manager = "npm";
+
   if (await fs.pathExists(path.join(cwd, "package-lock.json"))) {
-    return "npm";
-  }
-
-  if (await fs.pathExists(path.join(cwd, "yarn.lock"))) {
-    return "yarn";
-  }
-
-  if (await fs.pathExists(path.join(cwd, "pnpm-lock.yaml"))) {
-    return "pnpm";
-  }
-
-  if (
+    manager = "npm";
+  } else if (await fs.pathExists(path.join(cwd, "yarn.lock"))) {
+    manager = "yarn";
+  } else if (await fs.pathExists(path.join(cwd, "pnpm-lock.yaml"))) {
+    manager = "pnpm";
+  } else if (
     (await fs.pathExists(path.join(cwd, "bun.lock"))) ||
     (await fs.pathExists(path.join(cwd, "bun.lockb")))
   ) {
-    return "bun";
+    manager = "bun";
   }
 
-  return "npm";
+  packageManagerCache.set(cwd, manager);
+  return manager;
 }
 
 export async function runCommand(

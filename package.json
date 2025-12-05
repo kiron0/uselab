@@ -1,6 +1,6 @@
 {
   "name": "uselab",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "CLI tool for installing UseKit hooks",
   "main": "dist/index.js",
   "bin": {

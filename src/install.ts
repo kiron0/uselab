@@ -1,139 +1,408 @@
-import path from "path";
 import chalk from "chalk";
+import fs from "fs-extra";
 import ora from "ora";
+import path from "path";
 
 import { CLI_CONFIG } from "./config";
+import { RegistryItem, registryItemSchema } from "./types";
 import {
+  InstallOptions,
   ensureHooksDir,
   fetchRegistryIndex,
-  fetchRegistryItem,
   fileExists,
   findSimilarHooks,
   formatHookName,
   getHooksDir,
+  getPackageManager,
   hasNextDependency,
   installDependencies,
-  InstallOptions,
   promptForConfirmation,
   removeUseClientDirective,
   validateHookName,
-  writeFile,
 } from "./utils";
 
-const gracefulInstallationShutdown = () => {
+class InstallationError extends Error {
+  constructor(
+    message: string,
+    public readonly code?: string,
+  ) {
+    super(message);
+    this.name = "InstallationError";
+  }
+}
+
+class NetworkError extends Error {
+  constructor(
+    message: string,
+    public readonly originalError?: unknown,
+  ) {
+    super(message);
+    this.name = "NetworkError";
+  }
+}
+
+const registryItemCache = new Map<string, RegistryItem>();
+
+interface TransactionState {
+  writtenFiles: string[];
+  tempFiles: string[];
+  installedDependencies: {
+    dependencies: string[];
+    devDependencies: string[];
+  };
+}
+
+const RETRY_CONFIG = {
+  maxRetries: 3,
+  initialDelay: 1000,
+  maxDelay: 10000,
+  backoffMultiplier: 2,
+} as const;
+
+const NETWORK_TIMEOUT = 30000;
+
+async function retryWithBackoff<T>(
+  fn: () => Promise<T>,
+  operation: string,
+  maxRetries: number = RETRY_CONFIG.maxRetries,
+): Promise<T> {
+  let lastError: unknown;
+  let delay: number = RETRY_CONFIG.initialDelay;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < maxRetries) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay = Math.min(
+          delay * RETRY_CONFIG.backoffMultiplier,
+          RETRY_CONFIG.maxDelay,
+        );
+      }
+    }
+  }
+
+  throw new NetworkError(
+    `Failed to ${operation} after ${maxRetries + 1} attempts`,
+    lastError,
+  );
+}
+
+async function fetchWithTimeout(
+  url: string,
+  timeout: number = NETWORK_TIMEOUT,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": `${CLI_CONFIG.name}/${CLI_CONFIG.version}`,
+        Accept: "application/json",
+      },
+    });
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error) {
+    clearTimeout(timeoutId);
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new NetworkError(`Request timeout after ${timeout}ms`);
+    }
+    throw error;
+  }
+}
+
+async function fetchRegistryItemWithRetry(
+  hookName: string,
+): Promise<RegistryItem> {
+  if (registryItemCache.has(hookName)) {
+    return registryItemCache.get(hookName) as RegistryItem;
+  }
+
+  return retryWithBackoff(async () => {
+    const response = await fetchWithTimeout(
+      `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`,
+    );
+
+    if (!response.ok) {
+      if (response.status === 404) {
+        throw new InstallationError(
+          `Hook '${hookName}' not found in registry`,
+          "NOT_FOUND",
+        );
+      }
+      throw new NetworkError(
+        `Failed to fetch hook '${hookName}': HTTP ${response.status}`,
+      );
+    }
+
+    const data = await response.json();
+    const validated = registryItemSchema.safeParse(data);
+
+    if (!validated.success) {
+      throw new InstallationError(
+        `Invalid registry item format for '${hookName}'`,
+        "INVALID_FORMAT",
+      );
+    }
+
+    registryItemCache.set(hookName, validated.data);
+    return validated.data;
+  }, `fetch registry item '${hookName}'`);
+}
+
+async function writeFileAtomic(
+  filePath: string,
+  content: string,
+  transaction: TransactionState,
+): Promise<void> {
+  const tempPath = `${filePath}.tmp.${Date.now()}.${Math.random().toString(36).substring(7)}`;
+  transaction.tempFiles.push(tempPath);
+
+  try {
+    await fs.ensureDir(path.dirname(filePath));
+    await fs.writeFile(tempPath, content, "utf-8");
+    await fs.move(tempPath, filePath, { overwrite: true });
+    transaction.writtenFiles.push(filePath);
+    transaction.tempFiles = transaction.tempFiles.filter((f) => f !== tempPath);
+  } catch (error) {
+    if (await fs.pathExists(tempPath)) {
+      await fs.remove(tempPath).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+async function rollbackTransaction(
+  transaction: TransactionState,
+): Promise<void> {
+  if (
+    transaction.writtenFiles.length === 0 &&
+    transaction.tempFiles.length === 0
+  ) {
+    return;
+  }
+
+  const errors: string[] = [];
+
+  for (const file of transaction.writtenFiles) {
+    try {
+      if (await fs.pathExists(file)) {
+        await fs.remove(file);
+      }
+    } catch (error) {
+      errors.push(`Failed to remove ${file}: ${error}`);
+    }
+  }
+
+  for (const tempFile of transaction.tempFiles) {
+    try {
+      if (await fs.pathExists(tempFile)) {
+        await fs.remove(tempFile);
+      }
+    } catch (error) {
+      errors.push(`Failed to remove temp file ${tempFile}: ${error}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(chalk.red("Rollback completed with some errors:"));
+    errors.forEach((err) => console.error(chalk.gray(`  ${err}`)));
+  }
+}
+
+async function shouldSkipWrite(
+  filePath: string,
+  content: string,
+): Promise<boolean> {
+  if (!(await fs.pathExists(filePath))) {
+    return false;
+  }
+
+  try {
+    const existing = await fs.readFile(filePath, "utf-8");
+    return existing === content;
+  } catch {
+    return false;
+  }
+}
+
+const gracefulInstallationShutdown = async (transaction?: TransactionState) => {
   console.log();
   console.log(chalk.yellow("⏹️  Installation interrupted"));
+
+  if (
+    transaction &&
+    (transaction.writtenFiles.length > 0 || transaction.tempFiles.length > 0)
+  ) {
+    console.log(chalk.yellow("Cleaning up installed files..."));
+    await rollbackTransaction(transaction).catch(() => {});
+  }
+
   console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
   console.log(chalk.gray("Happy coding! 🚀"));
   console.log();
   process.exit(0);
 };
 
-process.on("SIGINT", gracefulInstallationShutdown);
-process.on("SIGTERM", gracefulInstallationShutdown);
-process.on("SIGQUIT", gracefulInstallationShutdown);
+let currentTransaction: TransactionState | undefined;
+
+const shutdownHandler = () => {
+  gracefulInstallationShutdown(currentTransaction);
+};
+
+process.on("SIGINT", shutdownHandler);
+process.on("SIGTERM", shutdownHandler);
+process.on("SIGQUIT", shutdownHandler);
 
 export async function installHook(options: InstallOptions): Promise<void> {
-  const cwd = options.cwd || process.cwd();
-  const hookName = formatHookName(options.hook);
-
-  if (!validateHookName(hookName)) {
-    console.error(chalk.red(`Invalid hook name: ${options.hook}`));
-    console.error(
-      chalk.yellow(
-        "Hook names should be in camelCase (e.g., useBattery) or kebab-case format (e.g., use-battery)",
-      ),
-    );
-    process.exit(1);
-  }
-
-  const packageJsonPath = path.join(cwd, "package.json");
-  if (!(await fileExists(packageJsonPath))) {
-    console.error(
-      chalk.red(
-        "No package.json found. Please run this command in a Node.js project.",
-      ),
-    );
-    process.exit(1);
-  }
-
-  const hooksDir = await getHooksDir(cwd);
-
-  await ensureHooksDir(hooksDir);
-
-  const installRegistryDependencies = async (
-    dependencies: string[],
-    installedHooks: Set<string> = new Set(),
-  ): Promise<void> => {
-    for (const depHookNameRaw of dependencies) {
-      const depHookName = formatHookName(depHookNameRaw);
-
-      if (installedHooks.has(depHookName)) {
-        continue;
-      }
-
-      installedHooks.add(depHookName);
-
-      const depSpinner = ora(
-        `Installing dependency: ${depHookName}...`,
-      ).start();
-
-      try {
-        const depRegistryItem = await fetchRegistryItem(depHookName);
-
-        if (
-          depRegistryItem.registryDependencies &&
-          depRegistryItem.registryDependencies.length > 0
-        ) {
-          await installRegistryDependencies(
-            depRegistryItem.registryDependencies,
-            installedHooks,
-          );
-        }
-
-        const depHookFiles = depRegistryItem.files || [];
-        const hasNext = await hasNextDependency(cwd);
-
-        for (const file of depHookFiles) {
-          const targetPath = path.join(hooksDir, path.basename(file.path));
-
-          if (file.content) {
-            let content = file.content;
-
-            if (!hasNext) {
-              content = removeUseClientDirective(content);
-            }
-
-            await writeFile(targetPath, content);
-          }
-        }
-
-        depSpinner.succeed(`Installed dependency: ${depHookName}`);
-      } catch (error) {
-        depSpinner.fail(`Failed to install dependency: ${depHookName}`);
-        console.error(
-          chalk.yellow(
-            `Warning: Could not install registry dependency ${depHookName}. The hook may not work correctly.`,
-          ),
-        );
-        console.error(chalk.gray(`Error: ${error}`));
-      }
-    }
+  const transaction: TransactionState = {
+    writtenFiles: [],
+    tempFiles: [],
+    installedDependencies: {
+      dependencies: [],
+      devDependencies: [],
+    },
   };
 
-  const spinner = ora(`Fetching ${hookName} from registry...`).start();
+  currentTransaction = transaction;
+
+  const cwd = options.cwd || process.cwd();
+  const hookName = formatHookName(options.hook);
+  const overwriteFlag = Boolean(options.overwrite || options.yes);
 
   try {
-    const registryItem = await fetchRegistryItem(hookName);
-    spinner.succeed(`Fetched ${hookName} from registry`);
+    if (!validateHookName(hookName)) {
+      throw new InstallationError(
+        `Invalid hook name: ${options.hook}. Hook names should be in kebab-case or camelCase format (e.g., use-battery, useBattery)`,
+        "INVALID_HOOK_NAME",
+      );
+    }
+    const packageJsonPath = path.join(cwd, "package.json");
+    if (!(await fileExists(packageJsonPath))) {
+      throw new InstallationError(
+        "No package.json found. Please run this command in a Node.js project.",
+        "NO_PACKAGE_JSON",
+      );
+    }
+
+    const hooksDir = await getHooksDir(cwd);
+    await ensureHooksDir(hooksDir);
+
+    try {
+      const testFile = path.join(hooksDir, `.test-${Date.now()}`);
+      await fs.writeFile(testFile, "test");
+      await fs.remove(testFile);
+    } catch (error) {
+      throw new InstallationError(
+        `Cannot write to hooks directory: ${hooksDir}. Please check permissions.`,
+        "PERMISSION_DENIED",
+      );
+    }
+
+    const installRegistryDependencies = async (
+      dependencies: string[],
+      installedHooks: Set<string> = new Set(),
+    ): Promise<void> => {
+      for (const depHookNameRaw of dependencies) {
+        const depHookName = formatHookName(depHookNameRaw);
+
+        if (installedHooks.has(depHookName)) {
+          continue;
+        }
+
+        installedHooks.add(depHookName);
+
+        const depSpinner = ora(
+          `Installing dependency: ${depHookName}...`,
+        ).start();
+
+        try {
+          const depRegistryItem = await fetchRegistryItemWithRetry(depHookName);
+
+          if (
+            depRegistryItem.registryDependencies &&
+            depRegistryItem.registryDependencies.length > 0
+          ) {
+            await installRegistryDependencies(
+              depRegistryItem.registryDependencies,
+              installedHooks,
+            );
+          }
+
+          const depHookFiles = depRegistryItem.files || [];
+          const hasNext = await hasNextDependency(cwd);
+
+          for (const file of depHookFiles) {
+            const targetPath = path.join(hooksDir, path.basename(file.path));
+
+            if (file.content) {
+              let content = file.content;
+
+              if (!hasNext) {
+                content = removeUseClientDirective(content);
+              }
+
+              if (await shouldSkipWrite(targetPath, content)) {
+                continue;
+              }
+
+              await writeFileAtomic(targetPath, content, transaction);
+            }
+          }
+
+          depSpinner.succeed(`Installed dependency: ${depHookName}`);
+        } catch (error) {
+          depSpinner.fail(`Failed to install dependency: ${depHookName}`);
+
+          if (
+            error instanceof InstallationError &&
+            error.code === "NOT_FOUND"
+          ) {
+            throw error;
+          }
+
+          console.error(
+            chalk.yellow(
+              `Warning: Could not install registry dependency ${depHookName}. The hook may not work correctly.`,
+            ),
+          );
+          console.error(
+            chalk.gray(
+              `Error: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+        }
+      }
+    };
+
+    const spinner = ora(`Fetching ${hookName} from registry...`).start();
+
+    let registryItem: RegistryItem;
+    try {
+      registryItem = await fetchRegistryItemWithRetry(hookName);
+      spinner.succeed(`Fetched ${hookName} from registry`);
+    } catch (error) {
+      spinner.fail(`Failed to fetch ${hookName}`);
+      throw error;
+    }
 
     if (
       registryItem.registryDependencies &&
       registryItem.registryDependencies.length > 0
     ) {
       spinner.start("Installing registry dependencies...");
-      await installRegistryDependencies(registryItem.registryDependencies);
-      spinner.succeed("Registry dependencies installed");
+      try {
+        await installRegistryDependencies(registryItem.registryDependencies);
+        spinner.succeed("Registry dependencies installed");
+      } catch (error) {
+        spinner.fail("Failed to install registry dependencies");
+        throw error;
+      }
     }
 
     const hookFiles = registryItem.files || [];
@@ -147,13 +416,14 @@ export async function installHook(options: InstallOptions): Promise<void> {
     }
 
     if (existingFiles.length > 0) {
-      if (options.overwrite) {
-        console.log(chalk.yellow("Overwriting existing files..."));
-      } else if (options.yes) {
-        console.log(
-          chalk.yellow("Files already exist, skipping installation."),
-        );
-        return;
+      if (overwriteFlag) {
+        const reason =
+          options.overwrite && options.yes
+            ? "--overwrite and --yes set"
+            : options.overwrite
+              ? "--overwrite set"
+              : "--yes set (auto-overwrite)";
+        console.log(chalk.yellow(`Overwriting existing files (${reason})...`));
       } else {
         console.log(chalk.yellow("The following files already exist:"));
         existingFiles.forEach((file) => console.log(chalk.gray(`  ${file}`)));
@@ -163,6 +433,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
         );
         if (!shouldOverwrite) {
           console.log(chalk.yellow("Installation cancelled."));
+          currentTransaction = undefined;
           return;
         }
       }
@@ -182,7 +453,11 @@ export async function installHook(options: InstallOptions): Promise<void> {
           content = removeUseClientDirective(content);
         }
 
-        await writeFile(targetPath, content);
+        if (await shouldSkipWrite(targetPath, content)) {
+          continue;
+        }
+
+        await writeFileAtomic(targetPath, content, transaction);
       } else {
         console.log(
           chalk.yellow(`Skipping ${file.path} - no content provided`),
@@ -197,13 +472,25 @@ export async function installHook(options: InstallOptions): Promise<void> {
 
     if (dependencies.length > 0 || devDependencies.length > 0) {
       spinner.start("Installing dependencies...");
+      const packageManager = await getPackageManager(cwd);
 
       try {
-        await installDependencies(dependencies, devDependencies, cwd);
+        await installDependencies(
+          dependencies,
+          devDependencies,
+          cwd,
+          packageManager,
+        );
+        transaction.installedDependencies.dependencies = dependencies;
+        transaction.installedDependencies.devDependencies = devDependencies;
         spinner.succeed("Dependencies installed successfully");
       } catch (error) {
         spinner.fail("Failed to install dependencies");
-        console.error(chalk.red(`Error: ${error}`));
+        console.error(
+          chalk.red(
+            `Error: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
         console.log(
           chalk.yellow("You may need to install dependencies manually:"),
         );
@@ -233,13 +520,20 @@ export async function installHook(options: InstallOptions): Promise<void> {
 
     const hookFunctionName = hookName
       .split("-")
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .map((part, idx) =>
+        idx === 0
+          ? part.charAt(0).toLowerCase() + part.slice(1)
+          : part.charAt(0).toUpperCase() + part.slice(1),
+      )
       .join("");
 
+    const firstFile = hookFiles[0]?.path || "";
+    const importPath = firstFile
+      ? `./hooks/${path.basename(firstFile)}`
+      : `./hooks/${hookName}`;
+
     console.log(
-      chalk.cyan(
-        `\nimport { ${hookFunctionName} } from "./hooks/${path.basename(hookFiles[0]?.path || "")}"`,
-      ),
+      chalk.cyan(`\nimport { ${hookFunctionName} } from "${importPath}"`),
     );
 
     console.log();
@@ -247,76 +541,100 @@ export async function installHook(options: InstallOptions): Promise<void> {
     console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
     console.log(chalk.gray("Happy coding! 🚀"));
     console.log();
+
+    currentTransaction = undefined;
   } catch (error) {
-    spinner.fail(`Failed to install ${hookName}`);
+    currentTransaction = undefined;
 
-    if (error instanceof Error && error.message.includes("not found")) {
-      console.error(chalk.red(`Hook '${hookName}' not found in the registry.`));
+    if (transaction.writtenFiles.length > 0) {
       console.log();
+      console.log(chalk.yellow("Rolling back installation..."));
+      await rollbackTransaction(transaction);
+    }
 
-      try {
-        const searchSpinner = ora("Searching for similar hooks...").start();
-        const registry = await fetchRegistryIndex();
-        const allHooks = registry.items || [];
-        searchSpinner.stop();
+    if (error instanceof InstallationError) {
+      if (error.code === "NOT_FOUND") {
+        const formattedHookName = formatHookName(options.hook);
+        console.error(
+          chalk.red(`Hook '${formattedHookName}' not found in the registry.`),
+        );
+        console.log();
 
-        const similarHooks = findSimilarHooks(hookName, allHooks, 5);
+        try {
+          const searchSpinner = ora("Searching for similar hooks...").start();
+          const registry = await fetchRegistryIndex();
+          const allHooks = registry.items || [];
+          searchSpinner.stop();
 
-        if (similarHooks.length > 0) {
-          console.log(chalk.yellow("Did you mean one of these?"));
-          console.log();
-          similarHooks.forEach((hook: any, index: number) => {
-            const title = hook.title || hook.name;
-            const description = hook.description || "";
+          const similarHooks = findSimilarHooks(formattedHookName, allHooks, 5);
+
+          if (similarHooks.length > 0) {
+            console.log(chalk.yellow("Did you mean one of these?"));
+            console.log();
+            similarHooks.forEach((hook: any, index: number) => {
+              const title = hook.title || hook.name;
+              const description = hook.description || "";
+              console.log(
+                chalk.cyan(`  ${index + 1}. ${hook.name}`) +
+                  (title !== hook.name ? chalk.gray(` - ${title}`) : ""),
+              );
+              if (description && description !== title) {
+                console.log(chalk.gray(`     ${description}`));
+              }
+            });
+            console.log();
             console.log(
-              chalk.cyan(`  ${index + 1}. ${hook.name}`) +
-                (title !== hook.name ? chalk.gray(` - ${title}`) : ""),
+              chalk.gray(
+                `Install with: npx ${CLI_CONFIG.packageName} add <hook-name>`,
+              ),
             );
-            if (description && description !== title) {
-              console.log(chalk.gray(`     ${description}`));
-            }
-          });
-          console.log();
-          console.log(
-            chalk.gray(
-              `Install with: npx ${CLI_CONFIG.packageName} add <hook-name>`,
-            ),
-          );
-          console.log();
-        } else {
-          console.log(chalk.gray("No similar hooks found."));
+            console.log();
+          } else {
+            console.log(chalk.gray("No similar hooks found."));
+            console.log();
+          }
+        } catch (searchError) {
+          console.log(chalk.gray("Unable to search for similar hooks."));
           console.log();
         }
-      } catch (searchError) {
-        console.log(chalk.gray("Unable to search for similar hooks."));
-        console.log();
-      }
 
-      console.log(chalk.gray("Available options:"));
-      console.log(chalk.cyan("  • Check the spelling of the hook name"));
-      console.log(
-        chalk.cyan(
-          "  • Use camelCase (e.g., useBattery) or kebab-case format (e.g., use-battery)",
+        console.log(chalk.gray("Available options:"));
+        console.log(chalk.cyan("  • Check the spelling of the hook name"));
+        console.log(
+          chalk.cyan(
+            "  • Use kebab-case format (e.g., use-battery, use-toggle, use-network-status)",
+          ),
+        );
+        console.log(chalk.cyan("  • See all available hooks:"));
+        console.log(chalk.cyan(`    npx ${CLI_CONFIG.packageName} list`));
+        console.log();
+        console.log(chalk.gray("Or visit the registry:"));
+        console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
+      } else {
+        console.error(chalk.red(`Error: ${error.message}`));
+      }
+    } else if (error instanceof NetworkError) {
+      console.error(chalk.red(`Network error: ${error.message}`));
+      if (error.originalError) {
+        console.error(chalk.gray(`Details: ${error.originalError}`));
+      }
+      console.log();
+      console.log(chalk.yellow("Possible solutions:"));
+      console.log(chalk.cyan("  • Check your internet connection"));
+      console.log(chalk.cyan("  • Verify the registry URL is accessible"));
+      console.log(chalk.cyan("  • Try again in a few moments"));
+    } else {
+      console.error(
+        chalk.red(
+          `Error: ${error instanceof Error ? error.message : String(error)}`,
         ),
       );
-      console.log(chalk.cyan("  • See all available hooks:"));
-      console.log(chalk.cyan(`    npx ${CLI_CONFIG.packageName} list`));
-      console.log();
-      console.log(chalk.gray("Or visit the registry:"));
-      console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
-
-      console.log();
-      console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-      console.log(chalk.gray("Happy coding! 🚀"));
-      console.log();
-    } else {
-      console.error(chalk.red(`Error: ${error}`));
-
-      console.log();
-      console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-      console.log(chalk.gray("Happy coding! 🚀"));
-      console.log();
     }
+
+    console.log();
+    console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
+    console.log(chalk.gray("Happy coding! 🚀"));
+    console.log();
     process.exit(1);
   }
 }

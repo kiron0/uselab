@@ -9,11 +9,8 @@ A command-line tool for installing UseKit hooks into your React projects. Simpli
 
 ```bash
 npm install -g uselab
-```
-or
-
-```bash
-npx uselab
+# or run directly without install
+npx uselab@latest --help
 ```
 
 ## Usage
@@ -48,43 +45,53 @@ Shows popular hooks and directs you to the registry for the complete list.
 
 Displays the UseKit registry URL where you can browse all available hooks.
 
-### Options
+### Build registry files
 
-- `-y, --yes`: Skip confirmation prompts
-- `--overwrite`: Overwrite existing files
-- `-c, --cwd <path>`: Specify working directory (default: current directory)
-
-### Examples
+If you contribute hooks, build per-hook registry JSON files from a registry source:
 
 ```bash
-# Install a hook with confirmation prompts
-npx uselab@latest add use-network-status
-
-# Install a hook without prompts
-npx uselab@latest add use-network-status --yes
-
-# Install a hook and overwrite existing files
-npx uselab@latest add use-network-status --overwrite
-
-# Install a hook in a specific directory
-npx uselab@latest add use-network-status --cwd /path/to/project
+npx uselab@latest build --registry registry.json --output dist
 ```
 
-### Available commands
+## Command reference
 
-```bash
-# Initialize uselab in your project
-npx uselab@latest init
+Global:
+- `-v, --version` — show version
+- `-h, --help` — show help
 
-# Install a hook
-npx uselab@latest add <hook-name>
+`add [hook]` — Add a hook to your project
+- `[hook]` accepts kebab-case or camelCase (e.g., `use-network-status`, `useNetworkStatus`, `useToggle`)
+- `-y, --yes` — skip confirmation prompts (implies overwrite when files exist)
+- `--overwrite` — overwrite existing hook files if they already exist
+- `-c, --cwd <path>` — working directory (default: current cwd)
+- Examples:
+  - `npx uselab@latest add use-network-status`
+  - `npx uselab@latest add useToggle --yes`
+  - `npx uselab@latest add use-counter --overwrite`
+  - `npx uselab@latest add use-network-status --cwd /path/to/project`
 
-# List available hooks
-npx uselab@latest list
+`init` — Initialize configuration
+- `-c, --cwd <path>` — working directory (default: current cwd)
+- Behavior: creates/updates `uselab.json`; determines hooks dir (`src/hooks` if `src` exists, otherwise `hooks/`); requires `package.json` in cwd
+- Examples:
+  - `npx uselab@latest init`
+  - `npx uselab@latest init --cwd /path/to/project`
 
-# Show help
-npx uselab@latest --help
-```
+`list` — List available hooks
+- `-c, --cwd <path>` — working directory (default: current cwd)
+- Behavior: fetches registry index from `https://usekit.kiron.dev`; prints name/title/description
+- Examples:
+  - `npx uselab@latest list`
+  - `npx uselab@latest list --cwd /path/to/project`
+
+`build` — Build registry files from a registry JSON
+- `-r, --registry <path>` — required: input registry JSON
+- `-o, --output <path>` — required: output directory
+- `-c, --cwd <path>` — optional working directory (default: current cwd)
+- Behavior: reads registry JSON, validates entries, emits per-hook JSON files
+- Examples:
+  - `npx uselab@latest build --registry registry.json --output dist`
+  - `npx uselab@latest build --registry registry.json --output dist --cwd /path/to/project`
 
 ## Configuration
 
