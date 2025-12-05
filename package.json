@@ -1,0 +1,54 @@
+{
+  "name": "uselab",
+  "version": "1.0.2",
+  "description": "CLI tool for installing UseKit hooks",
+  "main": "dist/index.js",
+  "bin": {
+    "uselab": "./dist/index.js"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "rm -rf dist && tsup",
+    "format": "prettier --write \"**/*.{ts,tsx,js,json,css,mjs}\""
+  },
+  "keywords": [
+    "cli",
+    "hooks",
+    "react",
+    "usekit",
+    "typescript"
+  ],
+  "author": "UseKit Team",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kiron0/usekit"
+  },
+  "homepage": "https://usekit.kiron.dev",
+  "engines": {
+    "node": ">=16.0.0"
+  },
+  "dependencies": {
+    "chalk": "^5.6.2",
+    "commander": "^14.0.2",
+    "fs-extra": "^11.3.2",
+    "inquirer": "^13.0.2",
+    "ora": "^9.0.0",
+    "zod": "^4.1.13"
+  },
+  "devDependencies": {
+    "@types/fs-extra": "^11.0.4",
+    "@types/inquirer": "^9.0.9",
+    "@types/node": "^24.10.1",
+    "prettier": "^3.7.4",
+    "terser": "^5.44.1",
+    "tsup": "^8.5.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ]
+}

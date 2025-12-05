@@ -1,0 +1,232 @@
+import chalk from "chalk";
+import ora from "ora";
+import path from "path";
+
+import { CLI_CONFIG } from "./config";
+import {
+  ensureHooksDir,
+  fetchRegistryItem,
+  fileExists,
+  formatHookName,
+  getHooksDir,
+  hasNextDependency,
+  installDependencies,
+  InstallOptions,
+  promptForConfirmation,
+  removeUseClientDirective,
+  validateHookName,
+  writeFile,
+} from "./utils";
+
+// Graceful shutdown for installation process
+const gracefulInstallationShutdown = () => {
+  console.log();
+  console.log(chalk.yellow("⏹️  Installation interrupted"));
+  console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
+  console.log(chalk.gray("Happy coding! 🚀"));
+  console.log();
+  process.exit(0);
+};
+
+// Handle interruption during installation
+process.on("SIGINT", gracefulInstallationShutdown);
+process.on("SIGTERM", gracefulInstallationShutdown);
+process.on("SIGQUIT", gracefulInstallationShutdown);
+
+export async function installHook(options: InstallOptions): Promise<void> {
+  const cwd = options.cwd || process.cwd();
+  const hookName = formatHookName(options.hook);
+
+  // Validate hook name
+  if (!validateHookName(hookName)) {
+    console.error(chalk.red(`Invalid hook name: ${options.hook}`));
+    console.error(
+      chalk.yellow(
+        "Hook names should be in camelCase (e.g., useBattery) or kebab-case format (e.g., use-battery)",
+      ),
+    );
+    process.exit(1);
+  }
+
+  // Check if we're in a valid project directory
+  const packageJsonPath = path.join(cwd, "package.json");
+  if (!(await fileExists(packageJsonPath))) {
+    console.error(
+      chalk.red(
+        "No package.json found. Please run this command in a Node.js project.",
+      ),
+    );
+    process.exit(1);
+  }
+
+  // Get hooks directory
+  const hooksDir = await getHooksDir(cwd);
+
+  // Create hooks directory if it doesn't exist
+  await ensureHooksDir(hooksDir);
+
+  // Fetch hook from registry
+  const spinner = ora(`Fetching ${hookName} from registry...`).start();
+
+  try {
+    const registryItem = await fetchRegistryItem(hookName);
+    spinner.succeed(`Fetched ${hookName} from registry`);
+
+    // Check if hook files already exist
+    const hookFiles = registryItem.files || [];
+    const existingFiles: string[] = [];
+
+    for (const file of hookFiles) {
+      const targetPath = path.join(hooksDir, path.basename(file.path));
+      if (await fileExists(targetPath)) {
+        existingFiles.push(targetPath);
+      }
+    }
+
+    // Handle existing files
+    if (existingFiles.length > 0) {
+      if (options.overwrite) {
+        console.log(chalk.yellow("Overwriting existing files..."));
+      } else if (options.yes) {
+        console.log(
+          chalk.yellow("Files already exist, skipping installation."),
+        );
+        return;
+      } else {
+        console.log(chalk.yellow("The following files already exist:"));
+        existingFiles.forEach((file) => console.log(chalk.gray(`  ${file}`)));
+
+        const shouldOverwrite = await promptForConfirmation(
+          "Do you want to overwrite them?",
+        );
+        if (!shouldOverwrite) {
+          console.log(chalk.yellow("Installation cancelled."));
+          return;
+        }
+      }
+    }
+
+    // Install hook files
+    spinner.start("Installing hook files...");
+
+    // Check if Next.js is installed in the project
+    const hasNext = await hasNextDependency(cwd);
+
+    for (const file of hookFiles) {
+      const targetPath = path.join(hooksDir, path.basename(file.path));
+
+      if (file.content) {
+        let content = file.content;
+
+        // Remove "use client" directive if Next.js is not installed
+        if (!hasNext) {
+          content = removeUseClientDirective(content);
+        }
+
+        await writeFile(targetPath, content);
+      } else {
+        // If no content provided, we would need to fetch the actual file
+        // For now, we'll skip files without content
+        console.log(
+          chalk.yellow(`Skipping ${file.path} - no content provided`),
+        );
+      }
+    }
+
+    spinner.succeed("Hook files installed successfully");
+
+    // Install dependencies if any
+    const dependencies = registryItem.dependencies || [];
+    const devDependencies = registryItem.devDependencies || [];
+
+    if (dependencies.length > 0 || devDependencies.length > 0) {
+      spinner.start("Installing dependencies...");
+
+      try {
+        await installDependencies(dependencies, devDependencies, cwd);
+        spinner.succeed("Dependencies installed successfully");
+      } catch (error) {
+        spinner.fail("Failed to install dependencies");
+        console.error(chalk.red(`Error: ${error}`));
+        console.log(
+          chalk.yellow("You may need to install dependencies manually:"),
+        );
+
+        if (dependencies.length > 0) {
+          console.log(chalk.cyan(`  npm install ${dependencies.join(" ")}`));
+        }
+
+        if (devDependencies.length > 0) {
+          console.log(
+            chalk.cyan(`  npm install -D ${devDependencies.join(" ")}`),
+          );
+        }
+      }
+    }
+
+    // Success message
+    console.log(chalk.green(`\n✅ Hook "${hookName}" installed successfully!`));
+    console.log(chalk.gray(`\nFiles installed to: ${hooksDir}`));
+
+    if (registryItem.description) {
+      console.log(chalk.blue(`\nDescription: ${registryItem.description}`));
+    }
+
+    console.log(
+      chalk.gray("\nYou can now import and use the hook in your components:"),
+    );
+
+    const hookFunctionName = hookName
+      .split("-")
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join("");
+
+    console.log(
+      chalk.cyan(
+        `\nimport { ${hookFunctionName} } from "./hooks/${path.basename(hookFiles[0]?.path || "")}"`,
+      ),
+    );
+
+    // Success message
+    console.log();
+    console.log(chalk.green("🎉 Installation completed successfully!"));
+    console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
+    console.log(chalk.gray("Happy coding! 🚀"));
+    console.log();
+  } catch (error) {
+    spinner.fail(`Failed to install ${hookName}`);
+
+    // Check if it's a "not found" error
+    if (error instanceof Error && error.message.includes("not found")) {
+      console.error(chalk.red(`Hook '${hookName}' not found in the registry.`));
+      console.log();
+      console.log(chalk.gray("Available options:"));
+      console.log(chalk.cyan("  • Check the spelling of the hook name"));
+      console.log(
+        chalk.cyan(
+          "  • Use camelCase (e.g., useBattery) or kebab-case format (e.g., use-battery)",
+        ),
+      );
+      console.log(chalk.cyan("  • See all available hooks:"));
+      console.log(chalk.cyan(`    npx ${CLI_CONFIG.packageName} list`));
+      console.log();
+      console.log(chalk.gray("Or visit the registry:"));
+      console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
+
+      // Thank you message
+      console.log();
+      console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
+      console.log(chalk.gray("Happy coding! 🚀"));
+      console.log();
+    } else {
+      console.error(chalk.red(`Error: ${error}`));
+
+      // Thank you message even on error
+      console.log();
+      console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
+      console.log(chalk.gray("Happy coding! 🚀"));
+      console.log();
+    }
+    process.exit(1);
+  }
+}
