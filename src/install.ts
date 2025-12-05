@@ -285,7 +285,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
     const packageJsonPath = path.join(cwd, "package.json");
     if (!(await fileExists(packageJsonPath))) {
       throw new InstallationError(
-        "No package.json found. Please run this command in a Node.js project.",
+        "No package.json found. Please run this command in a project directory containing package.json.",
         "NO_PACKAGE_JSON",
       );
     }

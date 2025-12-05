@@ -152,7 +152,7 @@ Behavior:
       if (!(await fileExists(packageJsonPath))) {
         console.error(
           chalk.red(
-            "No package.json found. Please run this command in a Node.js project.",
+            "No package.json found. Please run this command in a project directory containing package.json.",
           ),
         );
         process.exit(1);
