@@ -42,11 +42,6 @@ yarn-error.log*
 # Documentation (keep README.md)
 docs/
 
-# License files (should be included)
-!LICENSE.md
-!LICENSE*
-!license*
-
 # Test files
 test/
 tests/
