@@ -1,16 +1,16 @@
-import { z } from "zod"
+import { z } from "zod";
 
 export const registryItemTypeSchema = z.enum([
   "registry:hook",
   "registry:example",
-])
+]);
 
 export const registryItemFileSchema = z.object({
   path: z.string(),
   content: z.string().optional(),
   type: registryItemTypeSchema,
   target: z.string().optional(),
-})
+});
 
 export const registryItemSchema = z.object({
   title: z.string().optional(),
@@ -21,26 +21,26 @@ export const registryItemSchema = z.object({
   devDependencies: z.array(z.string()).optional(),
   registryDependencies: z.array(z.string()).optional(),
   files: z.array(registryItemFileSchema).optional(),
-})
+});
 
 export const registrySchema = z.object({
   name: z.string(),
   homepage: z.string(),
   items: z.array(registryItemSchema),
-})
+});
 
-export type RegistryItem = z.infer<typeof registryItemSchema>
-export type Registry = z.infer<typeof registrySchema>
+export type RegistryItem = z.infer<typeof registryItemSchema>;
+export type Registry = z.infer<typeof registrySchema>;
 
 export interface Config {
-  hooksDir?: string
-  rootDir?: string
-  registry?: string
+  hooksDir?: string;
+  rootDir?: string;
+  registry?: string;
 }
 
 export interface InstallOptions {
-  hook: string
-  yes?: boolean
-  overwrite?: boolean
-  cwd?: string
+  hook: string;
+  yes?: boolean;
+  overwrite?: boolean;
+  cwd?: string;
 }
