@@ -7,7 +7,9 @@ import { CLI_CONFIG } from "./config";
 import { RegistryItem, registryItemSchema } from "./types";
 import {
   InstallOptions,
+  detectHookSource,
   ensureHooksDir,
+  fetchHookFromUrl,
   fetchRegistryIndex,
   fileExists,
   findSimilarHooks,
@@ -17,6 +19,7 @@ import {
   hasNextDependency,
   installDependencies,
   promptForConfirmation,
+  readHookFromLocalPath,
   removeUseClientDirective,
   validateHookName,
 } from "./utils";
@@ -116,6 +119,53 @@ async function fetchWithTimeout(
   }
 }
 
+async function fetchWithTimeoutAndFallback(
+  primaryUrl: string,
+  fallbackUrl: string,
+  timeout: number = NETWORK_TIMEOUT,
+): Promise<Response> {
+  try {
+    const response = await fetchWithTimeout(primaryUrl, timeout);
+    if (response.ok) {
+      return response;
+    }
+    const fallbackResponse = await fetchWithTimeout(fallbackUrl, timeout);
+    if (fallbackResponse.ok) {
+      return fallbackResponse;
+    }
+    throw new NetworkError(`Failed to fetch: HTTP ${response.status}`);
+  } catch (error: any) {
+    if (error instanceof NetworkError && error.message.includes("timeout")) {
+      try {
+        const fallbackResponse = await fetchWithTimeout(fallbackUrl, timeout);
+        if (fallbackResponse.ok) {
+          return fallbackResponse;
+        }
+        throw new NetworkError(
+          `Failed to fetch from fallback: HTTP ${fallbackResponse.status}`,
+        );
+      } catch (fallbackError: any) {
+        throw new NetworkError(
+          `Failed to fetch from primary (${error.message}) and fallback (${fallbackError.message})`,
+        );
+      }
+    }
+    try {
+      const fallbackResponse = await fetchWithTimeout(fallbackUrl, timeout);
+      if (fallbackResponse.ok) {
+        return fallbackResponse;
+      }
+      throw new NetworkError(
+        `Failed to fetch from fallback: HTTP ${fallbackResponse.status}`,
+      );
+    } catch (fallbackError: any) {
+      throw new NetworkError(
+        `Failed to fetch from primary (${error.message}) and fallback (${fallbackError.message})`,
+      );
+    }
+  }
+}
+
 async function fetchRegistryItemWithRetry(
   hookName: string,
 ): Promise<RegistryItem> {
@@ -124,9 +174,10 @@ async function fetchRegistryItemWithRetry(
   }
 
   return retryWithBackoff(async () => {
-    const response = await fetchWithTimeout(
-      `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`,
-    );
+    const primaryUrl = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
+    const fallbackUrl = `${CLI_CONFIG.registryFallbackUrl}/k/hooks/${hookName}.json`;
+
+    const response = await fetchWithTimeoutAndFallback(primaryUrl, fallbackUrl);
 
     if (!response.ok) {
       if (response.status === 404) {
@@ -272,16 +323,25 @@ export async function installHook(options: InstallOptions): Promise<void> {
   currentTransaction = transaction;
 
   const cwd = options.cwd || process.cwd();
-  const hookName = formatHookName(options.hook);
   const overwriteFlag = Boolean(options.overwrite || options.yes);
 
+  const hookSource = detectHookSource(options.hook);
+  let hookName: string;
+  let registryItem: RegistryItem;
+
   try {
-    if (!validateHookName(hookName)) {
-      throw new InstallationError(
-        `Invalid hook name: ${options.hook}. Hook names should be in kebab-case or camelCase format (e.g., use-battery, useBattery)`,
-        "INVALID_HOOK_NAME",
-      );
+    if (hookSource === "registry") {
+      hookName = formatHookName(options.hook);
+      if (!validateHookName(hookName)) {
+        throw new InstallationError(
+          `Invalid hook name: ${options.hook}. Hook names should be in kebab-case or camelCase format (e.g., use-battery, useBattery)`,
+          "INVALID_HOOK_NAME",
+        );
+      }
+    } else {
+      hookName = options.hook;
     }
+
     const packageJsonPath = path.join(cwd, "package.json");
     if (!(await fileExists(packageJsonPath))) {
       throw new InstallationError(
@@ -290,7 +350,9 @@ export async function installHook(options: InstallOptions): Promise<void> {
       );
     }
 
-    const hooksDir = await getHooksDir(cwd);
+    const hooksDir = options.path
+      ? path.resolve(cwd, options.path)
+      : await getHooksDir(cwd);
     await ensureHooksDir(hooksDir);
 
     try {
@@ -380,14 +442,51 @@ export async function installHook(options: InstallOptions): Promise<void> {
       }
     };
 
-    const spinner = ora(`Fetching ${hookName} from registry...`).start();
+    const spinner = ora(
+      hookSource === "url"
+        ? `Fetching hook from URL...`
+        : hookSource === "local"
+          ? `Reading hook from local path...`
+          : `Fetching ${hookName} from registry...`,
+    ).start();
 
-    let registryItem: RegistryItem;
     try {
-      registryItem = await fetchRegistryItemWithRetry(hookName);
-      spinner.succeed(`Fetched ${hookName} from registry`);
+      if (hookSource === "url") {
+        const hookData = await fetchHookFromUrl(options.hook);
+        const validated = registryItemSchema.safeParse(hookData);
+        if (!validated.success) {
+          throw new InstallationError(
+            `Invalid hook format from URL: ${validated.error.message}`,
+            "INVALID_FORMAT",
+          );
+        }
+        registryItem = validated.data;
+        hookName = registryItem.name || path.basename(options.hook, ".json");
+        spinner.succeed(`Fetched hook from URL`);
+      } else if (hookSource === "local") {
+        const hookData = await readHookFromLocalPath(options.hook, cwd);
+        const validated = registryItemSchema.safeParse(hookData);
+        if (!validated.success) {
+          throw new InstallationError(
+            `Invalid hook format in local file: ${validated.error.message}`,
+            "INVALID_FORMAT",
+          );
+        }
+        registryItem = validated.data;
+        hookName = registryItem.name || path.basename(options.hook, ".json");
+        spinner.succeed(`Read hook from local path`);
+      } else {
+        registryItem = await fetchRegistryItemWithRetry(hookName);
+        spinner.succeed(`Fetched ${hookName} from registry`);
+      }
     } catch (error) {
-      spinner.fail(`Failed to fetch ${hookName}`);
+      spinner.fail(
+        hookSource === "url"
+          ? `Failed to fetch hook from URL`
+          : hookSource === "local"
+            ? `Failed to read hook from local path`
+            : `Failed to fetch ${hookName}`,
+      );
       throw error;
     }
 
@@ -442,11 +541,16 @@ export async function installHook(options: InstallOptions): Promise<void> {
     spinner.start("Installing hook files...");
 
     const hasNext = await hasNextDependency(cwd);
+    let filesInstalled = 0;
+    const totalFiles = hookFiles.length;
 
-    for (const file of hookFiles) {
+    for (let i = 0; i < hookFiles.length; i++) {
+      const file = hookFiles[i];
       const targetPath = path.join(hooksDir, path.basename(file.path));
 
       if (file.content) {
+        spinner.text = `Installing hook files... (${i + 1}/${totalFiles}) ${path.basename(file.path)}`;
+
         let content = file.content;
 
         if (!hasNext) {
@@ -458,6 +562,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
         }
 
         await writeFileAtomic(targetPath, content, transaction);
+        filesInstalled++;
       } else {
         console.log(
           chalk.yellow(`Skipping ${file.path} - no content provided`),
@@ -465,16 +570,28 @@ export async function installHook(options: InstallOptions): Promise<void> {
       }
     }
 
-    spinner.succeed("Hook files installed successfully");
+    spinner.succeed(
+      `Hook files installed successfully (${filesInstalled} file${filesInstalled !== 1 ? "s" : ""})`,
+    );
 
     const dependencies = registryItem.dependencies || [];
     const devDependencies = registryItem.devDependencies || [];
 
     if (dependencies.length > 0 || devDependencies.length > 0) {
-      spinner.start("Installing dependencies...");
+      const totalDeps = dependencies.length + devDependencies.length;
+      spinner.start(
+        `Installing dependencies... (${totalDeps} package${totalDeps !== 1 ? "s" : ""})`,
+      );
       const packageManager = await getPackageManager(cwd);
 
       try {
+        if (dependencies.length > 0) {
+          spinner.text = `Installing ${dependencies.length} dependency${dependencies.length !== 1 ? "ies" : ""}...`;
+        }
+        if (devDependencies.length > 0) {
+          spinner.text = `Installing ${devDependencies.length} dev dependency${devDependencies.length !== 1 ? "ies" : ""}...`;
+        }
+
         await installDependencies(
           dependencies,
           devDependencies,
@@ -483,7 +600,22 @@ export async function installHook(options: InstallOptions): Promise<void> {
         );
         transaction.installedDependencies.dependencies = dependencies;
         transaction.installedDependencies.devDependencies = devDependencies;
-        spinner.succeed("Dependencies installed successfully");
+
+        const depList: string[] = [];
+        if (dependencies.length > 0) {
+          depList.push(
+            `${dependencies.length} dependency${dependencies.length !== 1 ? "ies" : ""}`,
+          );
+        }
+        if (devDependencies.length > 0) {
+          depList.push(
+            `${devDependencies.length} dev dependency${devDependencies.length !== 1 ? "ies" : ""}`,
+          );
+        }
+
+        spinner.succeed(
+          `Dependencies installed successfully (${depList.join(", ")})`,
+        );
       } catch (error) {
         spinner.fail("Failed to install dependencies");
         console.error(
@@ -491,17 +623,23 @@ export async function installHook(options: InstallOptions): Promise<void> {
             `Error: ${error instanceof Error ? error.message : String(error)}`,
           ),
         );
+        console.log();
         console.log(
-          chalk.yellow("You may need to install dependencies manually:"),
+          chalk.yellow("💡 You may need to install dependencies manually:"),
         );
+        console.log();
 
         if (dependencies.length > 0) {
-          console.log(chalk.cyan(`  npm install ${dependencies.join(" ")}`));
+          console.log(
+            chalk.cyan(`  ${packageManager} install ${dependencies.join(" ")}`),
+          );
         }
 
         if (devDependencies.length > 0) {
           console.log(
-            chalk.cyan(`  npm install -D ${devDependencies.join(" ")}`),
+            chalk.cyan(
+              `  ${packageManager} install -D ${devDependencies.join(" ")}`,
+            ),
           );
         }
       }
@@ -556,7 +694,9 @@ export async function installHook(options: InstallOptions): Promise<void> {
       if (error.code === "NOT_FOUND") {
         const formattedHookName = formatHookName(options.hook);
         console.error(
-          chalk.red(`Hook '${formattedHookName}' not found in the registry.`),
+          chalk.red(
+            `❌ Hook "${formattedHookName}" not found in the registry.`,
+          ),
         );
         console.log();
 
@@ -569,7 +709,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
           const similarHooks = findSimilarHooks(formattedHookName, allHooks, 5);
 
           if (similarHooks.length > 0) {
-            console.log(chalk.yellow("Did you mean one of these?"));
+            console.log(chalk.yellow("💡 Did you mean one of these?"));
             console.log();
             similarHooks.forEach((hook: any, index: number) => {
               const title = hook.title || hook.name;
@@ -583,9 +723,10 @@ export async function installHook(options: InstallOptions): Promise<void> {
               }
             });
             console.log();
+            console.log(chalk.gray("Quick fix:"));
             console.log(
-              chalk.gray(
-                `Install with: npx ${CLI_CONFIG.packageName} add <hook-name>`,
+              chalk.cyan(
+                `  npx ${CLI_CONFIG.packageName} add ${similarHooks[0].name}`,
               ),
             );
             console.log();
@@ -598,7 +739,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
           console.log();
         }
 
-        console.log(chalk.gray("Available options:"));
+        console.log(chalk.gray("💡 Available options:"));
         console.log(chalk.cyan("  • Check the spelling of the hook name"));
         console.log(
           chalk.cyan(
@@ -607,22 +748,68 @@ export async function installHook(options: InstallOptions): Promise<void> {
         );
         console.log(chalk.cyan("  • See all available hooks:"));
         console.log(chalk.cyan(`    npx ${CLI_CONFIG.packageName} list`));
+        console.log(chalk.cyan("  • Search for hooks:"));
+        console.log(
+          chalk.cyan(`    npx ${CLI_CONFIG.packageName} search <query>`),
+        );
         console.log();
         console.log(chalk.gray("Or visit the registry:"));
         console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
+      } else if (error.code === "INVALID_HOOK_NAME") {
+        console.error(chalk.red(`❌ ${error.message}`));
+        console.log();
+        console.log(chalk.yellow("💡 Quick fix:"));
+        console.log(
+          chalk.cyan(
+            "  • Use kebab-case: use-network-status, use-counter, use-toggle",
+          ),
+        );
+        console.log(
+          chalk.cyan(
+            "  • Or camelCase: useNetworkStatus, useCounter, useToggle",
+          ),
+        );
+        console.log();
+        console.log(chalk.gray("See all available hooks:"));
+        console.log(chalk.cyan(`  npx ${CLI_CONFIG.packageName} list`));
+      } else if (error.code === "INVALID_FORMAT") {
+        console.error(chalk.red(`❌ ${error.message}`));
+        console.log();
+        console.log(chalk.yellow("💡 The hook file must be a valid JSON file"));
+        console.log(
+          chalk.cyan(
+            "  • For URLs: Ensure the URL points to a valid JSON file",
+          ),
+        );
+        console.log(
+          chalk.cyan(
+            "  • For local paths: Ensure the file contains valid JSON matching the registry hook format",
+          ),
+        );
+        console.log();
+        console.log(chalk.gray("See hook format documentation:"));
+        console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
       } else {
-        console.error(chalk.red(`Error: ${error.message}`));
+        console.error(chalk.red(`❌ Error: ${error.message}`));
+        if (error.code) {
+          console.log(chalk.gray(`Error code: ${error.code}`));
+        }
       }
     } else if (error instanceof NetworkError) {
-      console.error(chalk.red(`Network error: ${error.message}`));
+      console.error(chalk.red(`❌ Network error: ${error.message}`));
       if (error.originalError) {
         console.error(chalk.gray(`Details: ${error.originalError}`));
       }
       console.log();
-      console.log(chalk.yellow("Possible solutions:"));
+      console.log(chalk.yellow("💡 Possible solutions:"));
       console.log(chalk.cyan("  • Check your internet connection"));
       console.log(chalk.cyan("  • Verify the registry URL is accessible"));
       console.log(chalk.cyan("  • Try again in a few moments"));
+      console.log(
+        chalk.cyan(
+          `  • Check if ${CLI_CONFIG.registryUrl} is accessible in your browser`,
+        ),
+      );
     } else {
       console.error(
         chalk.red(

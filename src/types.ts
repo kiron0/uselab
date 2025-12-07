@@ -33,7 +33,7 @@ export type RegistryItem = z.infer<typeof registryItemSchema>;
 export type Registry = z.infer<typeof registrySchema>;
 
 export interface Config {
-  hooksDir?: string;
+  hooks?: string;
   rootDir?: string;
   registry?: string;
 }
@@ -43,4 +43,5 @@ export interface InstallOptions {
   yes?: boolean;
   overwrite?: boolean;
   cwd?: string;
+  path?: string;
 }

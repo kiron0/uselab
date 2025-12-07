@@ -18,6 +18,7 @@ export interface InstallOptions {
   yes?: boolean;
   overwrite?: boolean;
   cwd?: string;
+  path?: string;
 }
 
 export async function getConfig(cwd: string): Promise<Config> {
@@ -39,8 +40,8 @@ export async function saveConfig(config: Config, cwd: string): Promise<void> {
 export async function getHooksDir(cwd: string): Promise<string> {
   const config = await getConfig(cwd);
 
-  if (config.hooksDir) {
-    return path.resolve(cwd, config.hooksDir);
+  if (config.hooks) {
+    return path.resolve(cwd, config.hooks);
   }
 
   const srcDir = path.join(cwd, "src");
@@ -118,19 +119,106 @@ export function formatHookName(hookName: string): string {
     .toLowerCase();
 }
 
+async function fetchWithFallback(
+  primaryUrl: string,
+  fallbackUrl: string,
+): Promise<Response> {
+  try {
+    const response = await fetch(primaryUrl);
+    if (response.ok) {
+      return response;
+    }
+    const fallbackResponse = await fetch(fallbackUrl);
+    if (fallbackResponse.ok) {
+      return fallbackResponse;
+    }
+    throw new Error(`Failed to fetch: HTTP ${response.status}`);
+  } catch (error: any) {
+    try {
+      const fallbackResponse = await fetch(fallbackUrl);
+      if (fallbackResponse.ok) {
+        return fallbackResponse;
+      }
+      throw new Error(
+        `Failed to fetch from fallback: HTTP ${fallbackResponse.status}`,
+      );
+    } catch (fallbackError: any) {
+      throw new Error(
+        `Failed to fetch from primary (${error.message}) and fallback (${fallbackError.message})`,
+      );
+    }
+  }
+}
+
+export function detectHookSource(hook: string): "url" | "local" | "registry" {
+  try {
+    const url = new URL(hook);
+    if (url.protocol === "http:" || url.protocol === "https:") {
+      return "url";
+    }
+  } catch {}
+
+  if (
+    hook.startsWith("./") ||
+    hook.startsWith("../") ||
+    hook.startsWith("/") ||
+    hook.startsWith("~")
+  ) {
+    return "local";
+  }
+
+  return "registry";
+}
+
+export async function fetchHookFromUrl(url: string): Promise<any> {
+  try {
+    const response = await fetch(url);
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch hook from URL: HTTP ${response.status}`);
+    }
+
+    return await response.json();
+  } catch (error: any) {
+    throw new Error(`Failed to fetch hook from URL: ${error.message}`);
+  }
+}
+
+export async function readHookFromLocalPath(
+  filePath: string,
+  cwd: string = process.cwd(),
+): Promise<any> {
+  try {
+    const resolvedPath = path.resolve(cwd, filePath);
+
+    if (!(await fileExists(resolvedPath))) {
+      throw new Error(`Hook file not found: ${resolvedPath}`);
+    }
+
+    const content = await readFile(resolvedPath);
+    return JSON.parse(content);
+  } catch (error: any) {
+    if (error instanceof SyntaxError) {
+      throw new Error(`Invalid JSON in hook file: ${error.message}`);
+    }
+    throw new Error(`Failed to read hook from local path: ${error.message}`);
+  }
+}
+
 export async function fetchRegistryItem(hookName: string): Promise<any> {
   try {
-    const response = await fetch(
-      `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`,
-    );
+    const primaryUrl = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
+    const fallbackUrl = `${CLI_CONFIG.registryFallbackUrl}/k/hooks/${hookName}.json`;
+
+    const response = await fetchWithFallback(primaryUrl, fallbackUrl);
 
     if (!response.ok) {
       throw new Error(`Hook '${hookName}' not found in registry`);
     }
 
     return await response.json();
-  } catch (error) {
-    throw new Error(`Failed to fetch hook '${hookName}': ${error}`);
+  } catch (error: any) {
+    throw new Error(`Failed to fetch hook '${hookName}': ${error.message}`);
   }
 }
 
@@ -145,7 +233,10 @@ export async function fetchRegistryIndex(): Promise<any> {
 
   registryIndexCacheState.promise = (async () => {
     try {
-      const response = await fetch(`${CLI_CONFIG.registryUrl}/k/index.json`);
+      const primaryUrl = `${CLI_CONFIG.registryUrl}/k/index.json`;
+      const fallbackUrl = `${CLI_CONFIG.registryFallbackUrl}/k/index.json`;
+
+      const response = await fetchWithFallback(primaryUrl, fallbackUrl);
 
       if (!response.ok) {
         throw new Error(`Failed to fetch registry index`);
@@ -154,9 +245,9 @@ export async function fetchRegistryIndex(): Promise<any> {
       const json = await response.json();
       registryIndexCacheState.data = json;
       return json;
-    } catch (error) {
+    } catch (error: any) {
       registryIndexCacheState.data = null;
-      throw new Error(`Failed to fetch registry index: ${error}`);
+      throw new Error(`Failed to fetch registry index: ${error.message}`);
     } finally {
       registryIndexCacheState.promise = null;
     }
