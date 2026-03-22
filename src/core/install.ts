@@ -122,53 +122,6 @@ async function fetchWithTimeout(
   }
 }
 
-async function fetchWithTimeoutAndFallback(
-  primaryUrl: string,
-  fallbackUrl: string,
-  timeout: number = NETWORK_TIMEOUT,
-): Promise<Response> {
-  try {
-    const response = await fetchWithTimeout(primaryUrl, timeout);
-    if (response.ok) {
-      return response;
-    }
-    const fallbackResponse = await fetchWithTimeout(fallbackUrl, timeout);
-    if (fallbackResponse.ok) {
-      return fallbackResponse;
-    }
-    throw new NetworkError(`Failed to fetch: HTTP ${response.status}`);
-  } catch (error: any) {
-    if (error instanceof NetworkError && error.message.includes("timeout")) {
-      try {
-        const fallbackResponse = await fetchWithTimeout(fallbackUrl, timeout);
-        if (fallbackResponse.ok) {
-          return fallbackResponse;
-        }
-        throw new NetworkError(
-          `Failed to fetch from fallback: HTTP ${fallbackResponse.status}`,
-        );
-      } catch (fallbackError: any) {
-        throw new NetworkError(
-          `Failed to fetch from primary (${error.message}) and fallback (${fallbackError.message})`,
-        );
-      }
-    }
-    try {
-      const fallbackResponse = await fetchWithTimeout(fallbackUrl, timeout);
-      if (fallbackResponse.ok) {
-        return fallbackResponse;
-      }
-      throw new NetworkError(
-        `Failed to fetch from fallback: HTTP ${fallbackResponse.status}`,
-      );
-    } catch (fallbackError: any) {
-      throw new NetworkError(
-        `Failed to fetch from primary (${error.message}) and fallback (${fallbackError.message})`,
-      );
-    }
-  }
-}
-
 async function fetchRegistryItemWithRetry(
   hookName: string,
 ): Promise<RegistryItem> {
@@ -177,10 +130,8 @@ async function fetchRegistryItemWithRetry(
   }
 
   return retryWithBackoff(async () => {
-    const primaryUrl = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
-    const fallbackUrl = `${CLI_CONFIG.registryFallbackUrl}/k/hooks/${hookName}.json`;
-
-    const response = await fetchWithTimeoutAndFallback(primaryUrl, fallbackUrl);
+    const url = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
+    const response = await fetchWithTimeout(url);
 
     if (!response.ok) {
       if (response.status === 404) {

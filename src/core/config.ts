@@ -37,5 +37,4 @@ export const CLI_CONFIG = {
   description: "CLI tool for installing UseKit hooks",
   packageName: `${packageName}@latest`,
   registryUrl: "https://usekit.vercel.app",
-  registryFallbackUrl: "https://usekit.vercel.app",
 } as const;

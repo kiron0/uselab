@@ -282,7 +282,8 @@ export async function handleViewCommand(
 }
 
 export async function handleListCommand(options: any): Promise<void> {
-  const { fetchRegistryIndex, findSimilarHooks } = await import("../core/utils");
+  const { fetchRegistryIndex, findSimilarHooks } =
+    await import("../core/utils");
 
   console.log(chalk.blue("📚 Available UseKit Hooks"));
   if (options.query) {
@@ -412,7 +413,8 @@ export async function handleListCommand(options: any): Promise<void> {
 }
 
 export async function handleSearchCommand(options: any): Promise<void> {
-  const { fetchRegistryIndex, findSimilarHooks } = await import("../core/utils");
+  const { fetchRegistryIndex, findSimilarHooks } =
+    await import("../core/utils");
 
   console.log(chalk.blue("🔍 Searching UseKit Hooks"));
   if (options.query) {

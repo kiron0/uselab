@@ -174,35 +174,14 @@ export function getImportPathFromProjectRoot(
     : `./${normalizedPath}`;
 }
 
-async function fetchWithFallback(
-  primaryUrl: string,
-  fallbackUrl: string,
-): Promise<Response> {
-  try {
-    const response = await fetch(primaryUrl);
-    if (response.ok) {
-      return response;
-    }
-    const fallbackResponse = await fetch(fallbackUrl);
-    if (fallbackResponse.ok) {
-      return fallbackResponse;
-    }
+async function fetchJson(url: string): Promise<Response> {
+  const response = await fetch(url);
+
+  if (!response.ok) {
     throw new Error(`Failed to fetch: HTTP ${response.status}`);
-  } catch (error: any) {
-    try {
-      const fallbackResponse = await fetch(fallbackUrl);
-      if (fallbackResponse.ok) {
-        return fallbackResponse;
-      }
-      throw new Error(
-        `Failed to fetch from fallback: HTTP ${fallbackResponse.status}`,
-      );
-    } catch (fallbackError: any) {
-      throw new Error(
-        `Failed to fetch from primary (${error.message}) and fallback (${fallbackError.message})`,
-      );
-    }
   }
+
+  return response;
 }
 
 export function detectHookSource(hook: string): "url" | "local" | "registry" {
@@ -262,14 +241,8 @@ export async function readHookFromLocalPath(
 
 export async function fetchRegistryItem(hookName: string): Promise<any> {
   try {
-    const primaryUrl = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
-    const fallbackUrl = `${CLI_CONFIG.registryFallbackUrl}/k/hooks/${hookName}.json`;
-
-    const response = await fetchWithFallback(primaryUrl, fallbackUrl);
-
-    if (!response.ok) {
-      throw new Error(`Hook '${hookName}' not found in registry`);
-    }
+    const url = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
+    const response = await fetchJson(url);
 
     return await response.json();
   } catch (error: any) {
@@ -288,14 +261,8 @@ export async function fetchRegistryIndex(): Promise<any> {
 
   registryIndexCacheState.promise = (async () => {
     try {
-      const primaryUrl = `${CLI_CONFIG.registryUrl}/k/index.json`;
-      const fallbackUrl = `${CLI_CONFIG.registryFallbackUrl}/k/index.json`;
-
-      const response = await fetchWithFallback(primaryUrl, fallbackUrl);
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch registry index`);
-      }
+      const url = `${CLI_CONFIG.registryUrl}/k/index.json`;
+      const response = await fetchJson(url);
 
       const json = await response.json();
       registryIndexCacheState.data = json;
