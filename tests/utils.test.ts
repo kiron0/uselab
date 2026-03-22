@@ -1,14 +1,16 @@
 import fs from "fs-extra";
 import os from "os";
 import path from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   detectHookSource,
   findSimilarHooks,
   formatHookName,
+  getPackageManager,
   getImportPathFromProjectRoot,
   getHooksDir,
+  hasNextDependency,
   readHookFromLocalPath,
   removeUseClientDirective,
   resolveHookInstallPath,
@@ -23,6 +25,7 @@ describe("utils", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await fs.remove(tempDir);
   });
 
@@ -85,6 +88,28 @@ describe("utils", () => {
     await expect(
       readHookFromLocalPath("./fixtures/use-counter.json", tempDir),
     ).resolves.toEqual(hook);
+  });
+
+  it("expands home-relative local hook paths", async () => {
+    const fakeHome = path.join(tempDir, "home");
+    const hookPath = path.join(fakeHome, "fixtures", "use-toggle.json");
+
+    vi.spyOn(os, "homedir").mockReturnValue(fakeHome);
+
+    await fs.ensureDir(path.dirname(hookPath));
+    await fs.writeJson(hookPath, {
+      name: "use-toggle",
+      type: "registry:hook",
+      files: [],
+    });
+
+    await expect(readHookFromLocalPath("~/fixtures/use-toggle.json")).resolves.toEqual(
+      {
+        name: "use-toggle",
+        type: "registry:hook",
+        files: [],
+      },
+    );
   });
 
   it("throws a useful error when the local hook file is missing", async () => {
@@ -158,5 +183,43 @@ export const useCounter = () => 1;
         path.join(tempDir, "src/hooks/nested/use-counter.ts"),
       ),
     ).toBe("./src/hooks/nested/use-counter");
+  });
+
+  it("detects the package manager from lockfiles", async () => {
+    await fs.writeFile(path.join(tempDir, "pnpm-lock.yaml"), "lockfile", "utf8");
+
+    await expect(getPackageManager(tempDir)).resolves.toBe("pnpm");
+  });
+
+  it("detects whether the project already depends on next", async () => {
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      dependencies: {
+        react: "^19.0.0",
+      },
+      devDependencies: {
+        next: "^15.0.0",
+      },
+    });
+
+    await expect(hasNextDependency(tempDir)).resolves.toBe(true);
+  });
+
+  it("caches the registry index after the first fetch", async () => {
+    vi.resetModules();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: [{ name: "use-counter" }] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { fetchRegistryIndex } = await import("../src/core/utils");
+
+    await expect(fetchRegistryIndex()).resolves.toEqual({
+      items: [{ name: "use-counter" }],
+    });
+    await expect(fetchRegistryIndex()).resolves.toEqual({
+      items: [{ name: "use-counter" }],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
