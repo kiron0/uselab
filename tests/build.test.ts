@@ -1,6 +1,7 @@
 import fs from "fs-extra";
 import os from "os";
 import path from "path";
+import prettier from "prettier";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +16,15 @@ function transpile(content: string, filePath: string): string {
     },
     fileName: filePath,
   }).outputText;
+}
+
+async function prettierFormat(content: string): Promise<string> {
+  return prettier.format(content, {
+    parser: "babel",
+    semi: false,
+    singleQuote: false,
+    trailingComma: "all",
+  });
 }
 
 describe("buildRegistry", () => {
@@ -87,7 +97,9 @@ describe("buildRegistry", () => {
             },
             js: {
               path: "src/hooks/use-counter.js",
-              content: transpile(sourceContent, "src/hooks/use-counter.ts"),
+              content: await prettierFormat(
+                transpile(sourceContent, "src/hooks/use-counter.ts"),
+              ),
               target: "hooks/use-counter.js",
             },
           },
@@ -159,7 +171,9 @@ describe("buildRegistry", () => {
             js: {
               path: "src/hooks/use-counter.js",
               target: "hooks/use-counter.js",
-              content: transpile(sourceContent, "src/hooks/use-counter.ts"),
+              content: await prettierFormat(
+                transpile(sourceContent, "src/hooks/use-counter.ts"),
+              ),
             },
           },
         },
@@ -219,6 +233,50 @@ describe("buildRegistry", () => {
         },
       ],
     });
+  });
+
+  it("formats generated javascript output for readability", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const registryPath = path.join(tempDir, "registry.json");
+    const sourceFilePath = path.join(tempDir, "src/hooks/use-socket.ts");
+    const sourceContent =
+      'import * as React from "react"\n\ninterface Options {\n  enabled?: boolean\n}\n\nexport function useSocket(options: Options = {}) {\n  const [ready, setReady] = React.useState(false)\n\n  React.useEffect(() => {\n    setReady(options.enabled ?? true)\n  }, [options.enabled])\n\n  return { ready }\n}\n';
+
+    await fs.ensureDir(path.dirname(sourceFilePath));
+    await fs.writeFile(sourceFilePath, sourceContent, "utf8");
+    await fs.writeJson(registryPath, {
+      name: "local-registry",
+      homepage: "https://example.com",
+      items: [
+        {
+          name: "use-socket",
+          type: "registry:hook",
+          files: [
+            {
+              path: "src/hooks/use-socket.ts",
+              type: "registry:hook",
+              target: "hooks/use-socket.ts",
+            },
+          ],
+        },
+      ],
+    });
+
+    await buildRegistry({
+      registry: "registry.json",
+      output: "dist",
+      cwd: tempDir,
+    });
+
+    const built = await fs.readJson(path.join(tempDir, "dist/use-socket.json"));
+    const jsContent = built.files[0].variants.js.content as string;
+
+    expect(jsContent).not.toContain("interface Options");
+    expect(jsContent).toContain('import * as React from "react"');
+    expect(jsContent).toContain("React.useEffect(() => {");
+    expect(jsContent).toContain("return { ready }");
+    expect(jsContent).not.toContain("return { ready };");
   });
 
   it("throws when the registry file does not exist", async () => {

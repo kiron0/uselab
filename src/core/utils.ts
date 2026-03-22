@@ -148,10 +148,17 @@ export function resolveHookInstallPath(
 ): string {
   const hooksRoot = path.resolve(hooksDir);
   const requestedPath = (targetPath || filePath).replace(/\\/g, "/");
-  const normalizedPath = requestedPath
-    .replace(/^\.\/+/, "")
-    .replace(/^src\/hooks\//, "")
-    .replace(/^hooks\//, "");
+  const normalizedPath = targetPath
+    ? requestedPath
+        .replace(/^\.\/+/, "")
+        .replace(/^src\/hooks\//, "")
+        .replace(/^hooks\//, "")
+    : requestedPath
+        .replace(/^\.\/+/, "")
+        .replace(/^registry\/hooks\//, "")
+        .replace(/^registry\//, "")
+        .replace(/^src\/hooks\//, "")
+        .replace(/^hooks\//, "");
   const fallbackPath = path.basename(filePath);
   const resolvedPath = path.resolve(hooksRoot, normalizedPath || fallbackPath);
 

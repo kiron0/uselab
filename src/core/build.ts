@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import fs from "fs-extra";
 import path from "path";
+import prettier from "prettier";
 import ts from "typescript";
 
 import { Registry, RegistryItem, RegistryItemFile } from "./types";
@@ -27,11 +28,11 @@ function toJavaScriptPath(filePath: string): string {
   return filePath;
 }
 
-function transpileTypeScriptToJavaScript(
+async function transpileTypeScriptToJavaScript(
   content: string,
   filePath: string,
-): string {
-  return ts.transpileModule(content, {
+): Promise<string> {
+  const transpiled = ts.transpileModule(content, {
     compilerOptions: {
       module: ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2020,
@@ -39,6 +40,13 @@ function transpileTypeScriptToJavaScript(
     },
     fileName: filePath,
   }).outputText;
+
+  return prettier.format(transpiled, {
+    parser: filePath.endsWith(".tsx") ? "babel-ts" : "babel",
+    semi: false,
+    singleQuote: false,
+    trailingComma: "all",
+  });
 }
 
 async function buildRegistryFile(
@@ -53,7 +61,7 @@ async function buildRegistryFile(
     }
 
     const tsContent = await fs.readFile(tsFilePath, "utf-8");
-    const jsContent = transpileTypeScriptToJavaScript(
+    const jsContent = await transpileTypeScriptToJavaScript(
       tsContent,
       file.variants.ts.path,
     );
@@ -94,7 +102,7 @@ async function buildRegistryFile(
         },
         js: {
           path: toJavaScriptPath(file.path),
-          content: transpileTypeScriptToJavaScript(content, file.path),
+          content: await transpileTypeScriptToJavaScript(content, file.path),
           target: file.target ? toJavaScriptPath(file.target) : undefined,
         },
       },

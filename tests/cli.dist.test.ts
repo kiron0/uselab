@@ -1,0 +1,110 @@
+import fs from "fs-extra";
+import os from "os";
+import path from "path";
+import { execFileSync } from "child_process";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+
+function runNodeCli(args: string[], cwd: string): void {
+  execFileSync("node", [path.join(process.cwd(), "dist", "index.js"), ...args], {
+    cwd,
+    stdio: "pipe",
+  });
+}
+
+describe("compiled cli", () => {
+  let tempDir: string;
+
+  beforeAll(() => {
+    const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+    execFileSync(npmCommand, ["run", "build"], {
+      cwd: process.cwd(),
+      stdio: "pipe",
+    });
+  }, 30000);
+
+  afterEach(async () => {
+    if (tempDir) {
+      await fs.remove(tempDir);
+    }
+  });
+
+  it("builds and installs js hooks correctly through the compiled cli", async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "uselab-dist-cli-"));
+
+    const registryProject = path.join(tempDir, "registry-project");
+    const consumerProject = path.join(tempDir, "consumer-project");
+    const sourceFilePath = path.join(
+      registryProject,
+      "registry",
+      "hooks",
+      "use-socket.ts",
+    );
+    const registryPath = path.join(registryProject, "registry.json");
+    const builtHookPath = path.join(registryProject, "dist", "use-socket.json");
+
+    await fs.ensureDir(path.dirname(sourceFilePath));
+    await fs.ensureDir(path.join(consumerProject, "fixtures"));
+    await fs.writeJson(path.join(consumerProject, "package.json"), {
+      name: "consumer-project",
+      version: "1.0.0",
+    });
+    await fs.writeFile(
+      sourceFilePath,
+      'import * as React from "react"\n\ninterface Options {\n  enabled?: boolean\n}\n\nexport function useSocket(options: Options = {}) {\n  const [ready, setReady] = React.useState(false)\n\n  React.useEffect(() => {\n    setReady(options.enabled ?? true)\n  }, [options.enabled])\n\n  return { ready }\n}\n',
+      "utf8",
+    );
+    await fs.writeJson(registryPath, {
+      name: "local-registry",
+      homepage: "https://example.com",
+      items: [
+        {
+          name: "use-socket",
+          type: "registry:hook",
+          files: [
+            {
+              path: "registry/hooks/use-socket.ts",
+              type: "registry:hook",
+            },
+          ],
+        },
+      ],
+    });
+
+    runNodeCli(
+      ["build", "--registry", "registry.json", "--output", "dist"],
+      registryProject,
+    );
+
+    const builtHook = await fs.readJson(builtHookPath);
+    const jsContent = builtHook.files[0].variants.js.content as string;
+
+    expect(jsContent).not.toContain("interface Options");
+    expect(jsContent).toContain('import * as React from "react"');
+    expect(jsContent).toContain("return { ready }");
+
+    await fs.copy(
+      builtHookPath,
+      path.join(consumerProject, "fixtures", "use-socket.json"),
+    );
+
+    runNodeCli(
+      ["add", "./fixtures/use-socket.json", "--cwd", consumerProject, "--yes", "--js"],
+      consumerProject,
+    );
+
+    await expect(
+      fs.pathExists(path.join(consumerProject, "hooks", "use-socket.js")),
+    ).resolves.toBe(true);
+    await expect(
+      fs.pathExists(
+        path.join(
+          consumerProject,
+          "hooks",
+          "registry",
+          "hooks",
+          "use-socket.js",
+        ),
+      ),
+    ).resolves.toBe(false);
+  }, 30000);
+});

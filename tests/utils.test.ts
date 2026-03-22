@@ -167,6 +167,29 @@ export const useCounter = () => 1;
     ).toBe(path.join(hooksDir, "nested/use-counter.ts"));
   });
 
+  it("removes registry prefixes from install paths", () => {
+    const hooksDir = path.join(tempDir, "src/hooks");
+
+    expect(
+      resolveHookInstallPath(
+        hooksDir,
+        "registry/hooks/use-counter.js",
+      ),
+    ).toBe(path.join(hooksDir, "use-counter.js"));
+  });
+
+  it("preserves explicit target paths even when they start with registry", () => {
+    const hooksDir = path.join(tempDir, "src/hooks");
+
+    expect(
+      resolveHookInstallPath(
+        hooksDir,
+        "registry/hooks/use-counter.js",
+        "registry/internal/use-counter.js",
+      ),
+    ).toBe(path.join(hooksDir, "registry/internal/use-counter.js"));
+  });
+
   it("rejects hook target paths that escape the hooks directory", () => {
     const hooksDir = path.join(tempDir, "src/hooks");
 
