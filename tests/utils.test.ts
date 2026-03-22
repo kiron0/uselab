@@ -13,7 +13,7 @@ import {
   removeUseClientDirective,
   resolveHookInstallPath,
   validateHookName,
-} from "../src/utils";
+} from "../src/core/utils";
 
 describe("utils", () => {
   let tempDir: string;

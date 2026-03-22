@@ -3,7 +3,7 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildRegistry } from "../src/build";
+import { buildRegistry } from "../src/core/build";
 
 describe("buildRegistry", () => {
   let tempDir: string;

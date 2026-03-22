@@ -1,13 +1,13 @@
 import chalk from "chalk";
 import path from "path";
 
-import { CLI_CONFIG } from "./config";
+import { CLI_CONFIG } from "../core/config";
 
 export async function handleAddCommand(
   hooks: string[],
   options: any,
 ): Promise<void> {
-  const { installHook } = await import("./install");
+  const { installHook } = await import("../core/install");
 
   if (!hooks || hooks.length === 0) {
     console.log(chalk.blue("📚 UseKit Hook Installer"));
@@ -92,10 +92,10 @@ export async function handleAddCommand(
 }
 
 export async function handleInitCommand(options: any): Promise<void> {
-  const { getConfig, saveConfig, getHooksDir } = await import("./utils");
+  const { getConfig, saveConfig, getHooksDir } = await import("../core/utils");
   const cwd = options.cwd;
 
-  const { fileExists } = await import("./utils");
+  const { fileExists } = await import("../core/utils");
   const packageJsonPath = path.join(cwd, "package.json");
 
   if (!(await fileExists(packageJsonPath))) {
@@ -146,7 +146,7 @@ export async function handleViewCommand(
   hooks: string[],
   options: any,
 ): Promise<void> {
-  const { fetchRegistryItem, formatHookName } = await import("./utils");
+  const { fetchRegistryItem, formatHookName } = await import("../core/utils");
 
   if (!hooks || hooks.length === 0) {
     console.log(chalk.blue("📖 View Hook Details"));
@@ -282,7 +282,7 @@ export async function handleViewCommand(
 }
 
 export async function handleListCommand(options: any): Promise<void> {
-  const { fetchRegistryIndex, findSimilarHooks } = await import("./utils");
+  const { fetchRegistryIndex, findSimilarHooks } = await import("../core/utils");
 
   console.log(chalk.blue("📚 Available UseKit Hooks"));
   if (options.query) {
@@ -412,7 +412,7 @@ export async function handleListCommand(options: any): Promise<void> {
 }
 
 export async function handleSearchCommand(options: any): Promise<void> {
-  const { fetchRegistryIndex, findSimilarHooks } = await import("./utils");
+  const { fetchRegistryIndex, findSimilarHooks } = await import("../core/utils");
 
   console.log(chalk.blue("🔍 Searching UseKit Hooks"));
   if (options.query) {
@@ -532,7 +532,7 @@ export async function handleSearchCommand(options: any): Promise<void> {
 }
 
 export async function handleBuildCommand(options: any): Promise<void> {
-  const { buildRegistry } = await import("./build");
+  const { buildRegistry } = await import("../core/build");
 
   await buildRegistry({
     registry: options.registry,

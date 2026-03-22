@@ -12,9 +12,11 @@ const installDependenciesMock =
     ) => Promise<void>
   >();
 
-vi.mock("../src/utils", async () => {
+vi.mock("../src/core/utils", async () => {
   const actual =
-    await vi.importActual<typeof import("../src/utils")>("../src/utils");
+    await vi.importActual<typeof import("../src/core/utils")>(
+      "../src/core/utils",
+    );
 
   return {
     ...actual,
@@ -68,7 +70,7 @@ describe("installHook", () => {
   });
 
   it("restores overwritten files when installation fails after writing", async () => {
-    const { installHook } = await import("../src/install");
+    const { installHook } = await import("../src/core/install");
     const nestedHooksDir = path.join(tempDir, "src/hooks/nested");
     const existingHookPath = path.join(nestedHooksDir, "use-counter.ts");
     const hookDefinitionPath = path.join(tempDir, "fixtures/use-counter.json");
