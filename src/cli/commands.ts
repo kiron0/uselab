@@ -2,12 +2,77 @@ import chalk from "chalk";
 import path from "path";
 
 import { CLI_CONFIG } from "../core/config";
+import { RegistryFileLanguage, RegistryItemFile } from "../core/types";
+
+function resolveRequestedInstallLanguage(options: any): RegistryFileLanguage | undefined {
+  if (options.js && options.ts) {
+    throw new Error("Cannot use --js and --ts together.");
+  }
+
+  if (options.js) {
+    return "js";
+  }
+
+  if (options.ts) {
+    return "ts";
+  }
+
+  return undefined;
+}
+
+function formatViewFileLabel(file: RegistryItemFile): string[] {
+  if ("variants" in file) {
+    return [
+      `${file.variants.ts.path} [ts]`,
+      `${file.variants.js.path} [js]`,
+    ];
+  }
+
+  return [file.path];
+}
+
+function getMainPreviewFile(
+  files: RegistryItemFile[],
+): { path: string; content?: string; lang: "ts" | "js" | "legacy" } | undefined {
+  for (const file of files) {
+    if ("variants" in file && file.variants.ts.content) {
+      return {
+        path: file.variants.ts.path,
+        content: file.variants.ts.content,
+        lang: "ts",
+      };
+    }
+  }
+
+  for (const file of files) {
+    if ("variants" in file && file.variants.js.content) {
+      return {
+        path: file.variants.js.path,
+        content: file.variants.js.content,
+        lang: "js",
+      };
+    }
+  }
+
+  for (const file of files) {
+    if ("path" in file) {
+      return {
+        path: file.path,
+        content: file.content,
+        lang: "legacy",
+      };
+    }
+  }
+
+  return undefined;
+}
 
 export async function handleAddCommand(
   hooks: string[],
   options: any,
 ): Promise<void> {
   const { installHook } = await import("../core/install");
+  const lang = resolveRequestedInstallLanguage(options);
 
   if (!hooks || hooks.length === 0) {
     console.log(chalk.blue("📚 UseKit Hook Installer"));
@@ -64,6 +129,7 @@ export async function handleAddCommand(
           overwrite: options.overwrite,
           cwd: options.cwd,
           path: options.path,
+          lang,
         });
         successCount++;
         console.log();
@@ -87,6 +153,7 @@ export async function handleAddCommand(
       overwrite: options.overwrite,
       cwd: options.cwd,
       path: options.path,
+      lang,
     });
   }
 }
@@ -232,20 +299,24 @@ export async function handleViewCommand(
 
       if (hookData.files && hookData.files.length > 0) {
         console.log(chalk.bold("Files:"));
-        hookData.files.forEach((file: any) => {
-          console.log(chalk.gray(`  • ${file.path}`));
+        hookData.files.forEach((file: RegistryItemFile) => {
+          formatViewFileLabel(file).forEach((label) => {
+            console.log(chalk.gray(`  • ${label}`));
+          });
         });
         console.log();
       }
 
       if (hookData.files && hookData.files.length > 0) {
-        const mainFile =
-          hookData.files.find(
-            (f: any) => f.path.endsWith(".ts") || f.path.endsWith(".tsx"),
-          ) || hookData.files[0];
+        const mainFile = getMainPreviewFile(hookData.files);
 
         if (mainFile && mainFile.content) {
-          console.log(chalk.bold(`Code Preview (${mainFile.path}):`));
+          const previewLabel =
+            mainFile.lang === "legacy"
+              ? mainFile.path
+              : `${mainFile.path} [${mainFile.lang}]`;
+
+          console.log(chalk.bold(`Code Preview (${previewLabel}):`));
           console.log(chalk.gray("─".repeat(60)));
           console.log(
             chalk.gray(mainFile.content.split("\n").slice(0, 50).join("\n")),

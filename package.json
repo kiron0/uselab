@@ -1,6 +1,6 @@
 {
   "name": "uselab",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "CLI tool for installing UseKit hooks",
   "type": "commonjs",
   "bin": {
@@ -38,6 +38,7 @@
     "fs-extra": "^11.3.4",
     "inquirer": "^13.3.2",
     "ora": "^9.3.0",
+    "typescript": "^5.9.3",
     "zod": "^4.3.6"
   },
   "devDependencies": {
@@ -48,7 +49,6 @@
     "terser": "^5.46.1",
     "tsup": "^8.5.1",
     "tsx": "^4.21.0",
-    "typescript": "^5.9.3",
     "vitest": "^4.1.0"
   },
   "files": [

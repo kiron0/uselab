@@ -66,8 +66,16 @@ describe("installHook", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     await fs.remove(tempDir);
   });
+
+  function getConsoleOutput(spy: ReturnType<typeof vi.spyOn>): string {
+    return spy.mock.calls
+      .flat()
+      .map((value) => String(value))
+      .join("\n");
+  }
 
   it("restores overwritten files when installation fails after writing", async () => {
     const { installHook } = await import("../src/core/install");
@@ -128,5 +136,296 @@ describe("installHook", () => {
     await expect(
       fs.pathExists(path.join(tempDir, "src/hooks/use-counter.ts")),
     ).resolves.toBe(false);
+  });
+
+  it("installs the ts variant when tsconfig.json exists and no language flag is passed", async () => {
+    const { installHook } = await import("../src/core/install");
+    const hookDefinitionPath = path.join(tempDir, "fixtures/use-counter.json");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+      version: "1.0.0",
+    });
+    await fs.writeFile(path.join(tempDir, "tsconfig.json"), "{}", "utf8");
+    await fs.ensureDir(path.dirname(hookDefinitionPath));
+    await fs.writeJson(hookDefinitionPath, {
+      name: "use-counter",
+      type: "registry:hook",
+      files: [
+        {
+          type: "registry:hook",
+          variants: {
+            ts: {
+              path: "registry/use-counter.ts",
+              target: "hooks/use-counter.ts",
+              content: "export function useCounter(): number { return 1; }\n",
+            },
+            js: {
+              path: "registry/use-counter.js",
+              target: "hooks/use-counter.js",
+              content: "export function useCounter() { return 1; }\n",
+            },
+          },
+        },
+      ],
+    });
+
+    await installHook({
+      hook: "./fixtures/use-counter.json",
+      cwd: tempDir,
+      yes: true,
+    });
+
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-counter.ts"), "utf8"),
+    ).resolves.toBe("export function useCounter(): number { return 1; }\n");
+    await expect(
+      fs.pathExists(path.join(tempDir, "hooks/use-counter.js")),
+    ).resolves.toBe(false);
+  });
+
+  it("installs the js variant when tsconfig.json is absent and no language flag is passed", async () => {
+    const { installHook } = await import("../src/core/install");
+    const hookDefinitionPath = path.join(tempDir, "fixtures/use-counter.json");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+      version: "1.0.0",
+    });
+    await fs.ensureDir(path.dirname(hookDefinitionPath));
+    await fs.writeJson(hookDefinitionPath, {
+      name: "use-counter",
+      type: "registry:hook",
+      files: [
+        {
+          type: "registry:hook",
+          variants: {
+            ts: {
+              path: "registry/use-counter.ts",
+              target: "hooks/use-counter.ts",
+              content: "export function useCounter(): number { return 1; }\n",
+            },
+            js: {
+              path: "registry/use-counter.js",
+              target: "hooks/use-counter.js",
+              content: "export function useCounter() { return 1; }\n",
+            },
+          },
+        },
+      ],
+    });
+
+    await installHook({
+      hook: "./fixtures/use-counter.json",
+      cwd: tempDir,
+      yes: true,
+    });
+
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-counter.js"), "utf8"),
+    ).resolves.toBe("export function useCounter() { return 1; }\n");
+    await expect(
+      fs.pathExists(path.join(tempDir, "hooks/use-counter.ts")),
+    ).resolves.toBe(false);
+  });
+
+  it("lets the js flag override a ts project", async () => {
+    const { installHook } = await import("../src/core/install");
+    const hookDefinitionPath = path.join(tempDir, "fixtures/use-counter.json");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+      version: "1.0.0",
+    });
+    await fs.writeFile(path.join(tempDir, "tsconfig.json"), "{}", "utf8");
+    await fs.ensureDir(path.dirname(hookDefinitionPath));
+    await fs.writeJson(hookDefinitionPath, {
+      name: "use-counter",
+      type: "registry:hook",
+      files: [
+        {
+          type: "registry:hook",
+          variants: {
+            ts: {
+              path: "registry/use-counter.ts",
+              target: "hooks/use-counter.ts",
+              content: "export function useCounter(): number { return 1; }\n",
+            },
+            js: {
+              path: "registry/use-counter.js",
+              target: "hooks/use-counter.js",
+              content: "export function useCounter() { return 1; }\n",
+            },
+          },
+        },
+      ],
+    });
+
+    await installHook({
+      hook: "./fixtures/use-counter.json",
+      cwd: tempDir,
+      yes: true,
+      lang: "js",
+    });
+
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-counter.js"), "utf8"),
+    ).resolves.toBe("export function useCounter() { return 1; }\n");
+  });
+
+  it("lets the ts flag override a js project", async () => {
+    const { installHook } = await import("../src/core/install");
+    const hookDefinitionPath = path.join(tempDir, "fixtures/use-counter.json");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+      version: "1.0.0",
+    });
+    await fs.ensureDir(path.dirname(hookDefinitionPath));
+    await fs.writeJson(hookDefinitionPath, {
+      name: "use-counter",
+      type: "registry:hook",
+      files: [
+        {
+          type: "registry:hook",
+          variants: {
+            ts: {
+              path: "registry/use-counter.ts",
+              target: "hooks/use-counter.ts",
+              content: "export function useCounter(): number { return 1; }\n",
+            },
+            js: {
+              path: "registry/use-counter.js",
+              target: "hooks/use-counter.js",
+              content: "export function useCounter() { return 1; }\n",
+            },
+          },
+        },
+      ],
+    });
+
+    await installHook({
+      hook: "./fixtures/use-counter.json",
+      cwd: tempDir,
+      yes: true,
+      lang: "ts",
+    });
+
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-counter.ts"), "utf8"),
+    ).resolves.toBe("export function useCounter(): number { return 1; }\n");
+  });
+
+  it("uses the same resolved language for registry dependencies", async () => {
+    const { installHook } = await import("../src/core/install");
+    const hookDefinitionPath = path.join(tempDir, "fixtures/use-counter.json");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+      version: "1.0.0",
+    });
+    await fs.ensureDir(path.dirname(hookDefinitionPath));
+    await fs.writeJson(hookDefinitionPath, {
+      name: "use-counter",
+      type: "registry:hook",
+      registryDependencies: ["use-shared"],
+      files: [
+        {
+          type: "registry:hook",
+          variants: {
+            ts: {
+              path: "registry/use-counter.ts",
+              target: "hooks/use-counter.ts",
+              content: "export function useCounter(): number { return 1; }\n",
+            },
+            js: {
+              path: "registry/use-counter.js",
+              target: "hooks/use-counter.js",
+              content: "export function useCounter() { return 1; }\n",
+            },
+          },
+        },
+      ],
+    });
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        name: "use-shared",
+        type: "registry:hook",
+        files: [
+          {
+            type: "registry:hook",
+            variants: {
+              ts: {
+                path: "registry/use-shared.ts",
+                target: "hooks/use-shared.ts",
+                content: "export const shared = 1 as const;\n",
+              },
+              js: {
+                path: "registry/use-shared.js",
+                target: "hooks/use-shared.js",
+                content: "export const shared = 1;\n",
+              },
+            },
+          },
+        ],
+      }),
+    }));
+
+    await installHook({
+      hook: "./fixtures/use-counter.json",
+      cwd: tempDir,
+      yes: true,
+      lang: "js",
+    });
+
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-counter.js"), "utf8"),
+    ).resolves.toBe("export function useCounter() { return 1; }\n");
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-shared.js"), "utf8"),
+    ).resolves.toBe("export const shared = 1;\n");
+    await expect(
+      fs.pathExists(path.join(tempDir, "hooks/use-shared.ts")),
+    ).resolves.toBe(false);
+  });
+
+  it("warns once and installs legacy hooks unchanged in js mode", async () => {
+    const { installHook } = await import("../src/core/install");
+    const hookDefinitionPath = path.join(tempDir, "fixtures/use-counter.json");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+      version: "1.0.0",
+    });
+    await fs.ensureDir(path.dirname(hookDefinitionPath));
+    await fs.writeJson(hookDefinitionPath, {
+      name: "use-counter",
+      type: "registry:hook",
+      files: [
+        {
+          path: "registry/use-counter.ts",
+          target: "hooks/use-counter.ts",
+          type: "registry:hook",
+          content: "export function useCounter(): number { return 1; }\n",
+        },
+      ],
+    });
+
+    await installHook({
+      hook: "./fixtures/use-counter.json",
+      cwd: tempDir,
+      yes: true,
+      lang: "js",
+    });
+
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-counter.ts"), "utf8"),
+    ).resolves.toBe("export function useCounter(): number { return 1; }\n");
+    expect(getConsoleOutput(consoleLogSpy)).toContain(
+      "Warning: Installing a legacy hook without a dedicated JS variant. Using the original file content as-is.",
+    );
   });
 });

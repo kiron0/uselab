@@ -5,7 +5,13 @@ import os from "os";
 import path from "path";
 
 import { CLI_CONFIG } from "./config";
-import { Config } from "./types";
+import {
+  Config,
+  InstallOptions,
+  RegistryFileLanguage,
+  RegistryItemFile,
+  RegistryItemFileVariant,
+} from "./types";
 
 const registryIndexCacheState: {
   data: any | null;
@@ -13,14 +19,17 @@ const registryIndexCacheState: {
 } = { data: null, promise: null };
 
 const packageManagerCache = new Map<string, string>();
-
-export interface InstallOptions {
-  hook: string;
-  yes?: boolean;
-  overwrite?: boolean;
-  cwd?: string;
-  path?: string;
-}
+const PROJECT_SOURCE_DIRS = ["src", "app", "pages", "components", "hooks", "lib"];
+const IGNORE_SCAN_DIRS = new Set([
+  ".git",
+  ".next",
+  ".turbo",
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+  "out",
+]);
 
 export async function getConfig(cwd: string): Promise<Config> {
   const configPath = path.join(cwd, `${CLI_CONFIG.name}.json`);
@@ -276,6 +285,198 @@ export async function fetchRegistryIndex(): Promise<any> {
   })();
 
   return registryIndexCacheState.promise;
+}
+
+async function hasAnyFile(
+  cwd: string,
+  fileNames: string[],
+): Promise<boolean> {
+  for (const fileName of fileNames) {
+    if (await fs.pathExists(path.join(cwd, fileName))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function detectSourceLanguage(
+  cwd: string,
+): Promise<RegistryFileLanguage | null> {
+  const rootsToScan = [cwd, ...PROJECT_SOURCE_DIRS.map((dir) => path.join(cwd, dir))];
+  const pending = rootsToScan.filter((root, index) => rootsToScan.indexOf(root) === index);
+  let foundJavaScript = false;
+
+  while (pending.length > 0) {
+    const currentPath = pending.shift() as string;
+
+    if (!(await fs.pathExists(currentPath))) {
+      continue;
+    }
+
+    const stat = await fs.stat(currentPath);
+
+    if (stat.isFile()) {
+      const fileName = path.basename(currentPath);
+
+      if (
+        fileName.endsWith(".ts") ||
+        fileName.endsWith(".tsx") ||
+        fileName.endsWith(".mts") ||
+        fileName.endsWith(".cts") ||
+        fileName.endsWith(".d.ts")
+      ) {
+        return "ts";
+      }
+
+      if (
+        fileName.endsWith(".js") ||
+        fileName.endsWith(".jsx") ||
+        fileName.endsWith(".mjs") ||
+        fileName.endsWith(".cjs")
+      ) {
+        foundJavaScript = true;
+      }
+
+      continue;
+    }
+
+    const entries = await fs.readdir(currentPath, { withFileTypes: true });
+
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (IGNORE_SCAN_DIRS.has(entry.name)) {
+          continue;
+        }
+
+        pending.push(path.join(currentPath, entry.name));
+      } else if (entry.isFile()) {
+        const fileName = entry.name;
+
+        if (
+          fileName.endsWith(".ts") ||
+          fileName.endsWith(".tsx") ||
+          fileName.endsWith(".mts") ||
+          fileName.endsWith(".cts") ||
+          fileName.endsWith(".d.ts")
+        ) {
+          return "ts";
+        }
+
+        if (
+          fileName.endsWith(".js") ||
+          fileName.endsWith(".jsx") ||
+          fileName.endsWith(".mjs") ||
+          fileName.endsWith(".cjs")
+        ) {
+          foundJavaScript = true;
+        }
+      }
+    }
+  }
+
+  return foundJavaScript ? "js" : null;
+}
+
+export async function detectProjectLanguage(
+  cwd: string,
+): Promise<RegistryFileLanguage> {
+  if (await fs.pathExists(path.join(cwd, "tsconfig.json"))) {
+    return "ts";
+  }
+
+  if (
+    await hasAnyFile(cwd, [
+      "tsconfig.app.json",
+      "tsconfig.base.json",
+      "tsconfig.src.json",
+    ])
+  ) {
+    return "ts";
+  }
+
+  if (await fs.pathExists(path.join(cwd, "jsconfig.json"))) {
+    return "js";
+  }
+
+  const sourceLanguage = await detectSourceLanguage(cwd);
+
+  if (sourceLanguage) {
+    return sourceLanguage;
+  }
+
+  const packageJsonPath = path.join(cwd, "package.json");
+
+  if (await fs.pathExists(packageJsonPath)) {
+    try {
+      const packageJson = await fs.readJson(packageJsonPath);
+      const allDependencies = {
+        ...packageJson.dependencies,
+        ...packageJson.devDependencies,
+      };
+
+      if ("typescript" in allDependencies) {
+        return "ts";
+      }
+    } catch {}
+  }
+
+  return "js";
+}
+
+export async function resolveInstallLanguage(
+  options: Pick<InstallOptions, "lang">,
+  cwd: string,
+): Promise<RegistryFileLanguage> {
+  if (options.lang) {
+    return options.lang;
+  }
+
+  return detectProjectLanguage(cwd);
+}
+
+export function hasLanguageVariants(
+  file: RegistryItemFile,
+): file is Extract<
+  RegistryItemFile,
+  {
+    variants: {
+      ts: RegistryItemFileVariant;
+      js: RegistryItemFileVariant;
+    };
+  }
+> {
+  return "variants" in file;
+}
+
+export interface ResolvedRegistryItemFile {
+  path: string;
+  content?: string;
+  type: RegistryItemFile["type"];
+  target?: string;
+}
+
+export function normalizeRegistryFileForLanguage(
+  file: RegistryItemFile,
+  lang: RegistryFileLanguage,
+): ResolvedRegistryItemFile {
+  if (!hasLanguageVariants(file)) {
+    return {
+      path: file.path,
+      content: file.content,
+      type: file.type,
+      target: file.target,
+    };
+  }
+
+  const variant: RegistryItemFileVariant = file.variants[lang];
+
+  return {
+    path: variant.path,
+    content: variant.content,
+    type: file.type,
+    target: variant.target,
+  };
 }
 
 function levenshteinDistance(str1: string, str2: string): number {

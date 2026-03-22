@@ -4,10 +4,11 @@ import ora from "ora";
 import path from "path";
 
 import { CLI_CONFIG } from "./config";
-import { RegistryItem, registryItemSchema } from "./types";
+import { InstallOptions, RegistryItem, registryItemSchema } from "./types";
 import {
-  InstallOptions,
   detectHookSource,
+  hasLanguageVariants,
+  resolveInstallLanguage,
   ensureHooksDir,
   fetchHookFromUrl,
   fetchRegistryIndex,
@@ -19,6 +20,7 @@ import {
   getPackageManager,
   hasNextDependency,
   installDependencies,
+  normalizeRegistryFileForLanguage,
   promptForConfirmation,
   readHookFromLocalPath,
   removeUseClientDirective,
@@ -299,6 +301,24 @@ export async function installHook(options: InstallOptions): Promise<void> {
 
   const cwd = options.cwd || process.cwd();
   const overwriteFlag = Boolean(options.overwrite || options.yes);
+  const installLanguage = await resolveInstallLanguage(options, cwd);
+  let warnedAboutLegacyJsInstall = false;
+  const resolveFileForInstall = (file: NonNullable<RegistryItem["files"]>[number]) => {
+    if (
+      installLanguage === "js" &&
+      !hasLanguageVariants(file) &&
+      !warnedAboutLegacyJsInstall
+    ) {
+      console.log(
+        chalk.yellow(
+          "Warning: Installing a legacy hook without a dedicated JS variant. Using the original file content as-is.",
+        ),
+      );
+      warnedAboutLegacyJsInstall = true;
+    }
+
+    return normalizeRegistryFileForLanguage(file, installLanguage);
+  };
 
   const hookSource = detectHookSource(options.hook);
   let hookName: string;
@@ -374,7 +394,8 @@ export async function installHook(options: InstallOptions): Promise<void> {
           const depHookFiles = depRegistryItem.files || [];
           const hasNext = await hasNextDependency(cwd);
 
-          for (const file of depHookFiles) {
+          for (const originalFile of depHookFiles) {
+            const file = resolveFileForInstall(originalFile);
             const targetPath = resolveHookInstallPath(
               hooksDir,
               file.path,
@@ -484,7 +505,9 @@ export async function installHook(options: InstallOptions): Promise<void> {
     }
 
     const hookFiles = registryItem.files || [];
-    const hookFileTargets = hookFiles.map((file) => {
+    const hookFileTargets = hookFiles.map((originalFile) => {
+      const file = resolveFileForInstall(originalFile);
+
       try {
         return {
           file,

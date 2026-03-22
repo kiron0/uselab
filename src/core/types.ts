@@ -5,12 +5,33 @@ export const registryItemTypeSchema = z.enum([
   "registry:example",
 ]);
 
-export const registryItemFileSchema = z.object({
+export const registryFileLanguageSchema = z.enum(["ts", "js"]);
+
+export const registryItemFileVariantSchema = z.object({
+  path: z.string(),
+  content: z.string().optional(),
+  target: z.string().optional(),
+});
+
+export const registryItemFileLegacySchema = z.object({
   path: z.string(),
   content: z.string().optional(),
   type: registryItemTypeSchema,
   target: z.string().optional(),
 });
+
+export const registryItemFileVariantsSchema = z.object({
+  type: registryItemTypeSchema,
+  variants: z.object({
+    ts: registryItemFileVariantSchema,
+    js: registryItemFileVariantSchema,
+  }),
+});
+
+export const registryItemFileSchema = z.union([
+  registryItemFileLegacySchema,
+  registryItemFileVariantsSchema,
+]);
 
 export const registryItemSchema = z.object({
   title: z.string().optional(),
@@ -31,6 +52,9 @@ export const registrySchema = z.object({
 
 export type RegistryItem = z.infer<typeof registryItemSchema>;
 export type Registry = z.infer<typeof registrySchema>;
+export type RegistryFileLanguage = z.infer<typeof registryFileLanguageSchema>;
+export type RegistryItemFile = z.infer<typeof registryItemFileSchema>;
+export type RegistryItemFileVariant = z.infer<typeof registryItemFileVariantSchema>;
 
 export interface Config {
   hooks?: string;
@@ -44,4 +68,5 @@ export interface InstallOptions {
   overwrite?: boolean;
   cwd?: string;
   path?: string;
+  lang?: RegistryFileLanguage;
 }

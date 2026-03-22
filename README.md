@@ -1,6 +1,6 @@
 # uselab CLI
 
-A command-line tool for installing UseKit hooks into your React projects. Simplify your hook installation process with a simple command.
+A simple CLI for adding UseKit hooks to React projects.
 
 [![npm version](https://img.shields.io/npm/v/uselab.svg)](https://www.npmjs.com/package/uselab)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -13,7 +13,7 @@ Requires Node.js 20 or newer.
 npm install -g uselab
 ```
 
-Or run directly without installation:
+Or run it directly:
 
 ```bash
 npx uselab@latest --help
@@ -21,33 +21,72 @@ npx uselab@latest --help
 
 ## Quick Start
 
-1. **Initialize your project:**
-   ```bash
-   npx uselab@latest init
-   ```
+1. Initialize your project:
 
-2. **Install a hook:**
-   ```bash
-   npx uselab@latest add use-network-status
-   ```
+```bash
+npx uselab@latest init
+```
 
-3. **View available hooks:**
-   ```bash
-   npx uselab@latest list
-   ```
+2. Add a hook:
 
-## Commands
+```bash
+npx uselab@latest add use-network-status
+```
 
-- `add` - Install hooks from registry, URL, or local file path
-- `init` - Initialize uselab configuration in your project
-- `view` - Preview hook details before installing
-- `list` - List all available hooks with filtering and pagination
-- `search` - Search hooks in the registry
-- `build` - Build registry files
+3. See available hooks:
+
+```bash
+npx uselab@latest list
+```
+
+## Common Commands
+
+Add a hook:
+
+```bash
+npx uselab@latest add use-battery
+```
+
+Force JavaScript:
+
+```bash
+npx uselab@latest add use-battery --js
+```
+
+Force TypeScript:
+
+```bash
+npx uselab@latest add use-battery --ts
+```
+
+Preview a hook:
+
+```bash
+npx uselab@latest view use-battery
+```
+
+Search hooks:
+
+```bash
+npx uselab@latest search battery
+```
+
+Build registry files:
+
+```bash
+npx uselab@latest build --registry registry.json --output dist
+```
+
+## How It Works
+
+- `uselab` installs hooks into your project.
+- It chooses TypeScript or JavaScript automatically based on your project.
+- You can override that choice with `--ts` or `--js`.
+- Existing projects stay simple: initialize once, then add hooks as needed.
 
 ## Configuration
 
-The CLI creates a `uselab.json` file in your project root when you run `init`:
+Running `init` creates a `uselab.json` file in your project root:
 
 ```json
 {
@@ -55,26 +94,14 @@ The CLI creates a `uselab.json` file in your project root when you run `init`:
 }
 ```
 
-By default, hooks are installed to:
-- `src/hooks/` if a `src` directory exists
-- `hooks/` in the project root otherwise
+By default, hooks go to:
 
-## Available Hooks
-
-Visit [usekit.kiron.dev](https://usekit.kiron.dev) to browse all available hooks.
+- `src/hooks/` if your project has a `src` folder
+- `hooks/` otherwise
 
 ## Documentation
 
-For detailed documentation, command options, examples, and more, visit:
+For full docs and the hook registry:
 
-**https://usekit.kiron.dev/docs/cli**
-
-## Development
-
-```bash
-npm run check
-```
-
-## License
-
-MIT
+- https://usekit.kiron.dev/docs/cli
+- https://usekit.kiron.dev

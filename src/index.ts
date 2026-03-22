@@ -1,2 +1,4 @@
 #!/usr/bin/env node
-import "./cli/index";
+import { runCLI } from "./cli/index";
+
+runCLI();

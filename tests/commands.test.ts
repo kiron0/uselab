@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const installHookMock = vi.fn();
 const fetchRegistryIndexMock = vi.fn();
+const fetchRegistryItemMock = vi.fn();
 const findSimilarHooksMock = vi.fn();
 
 vi.mock("../src/core/install", () => ({
@@ -16,6 +17,7 @@ vi.mock("../src/core/utils", async () => {
   return {
     ...actual,
     fetchRegistryIndex: fetchRegistryIndexMock,
+    fetchRegistryItem: fetchRegistryItemMock,
     findSimilarHooks: findSimilarHooksMock,
   };
 });
@@ -27,6 +29,7 @@ describe("cli commands", () => {
   beforeEach(() => {
     installHookMock.mockReset();
     fetchRegistryIndexMock.mockReset();
+    fetchRegistryItemMock.mockReset();
     findSimilarHooksMock.mockReset();
     process.exitCode = undefined;
     consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -58,6 +61,7 @@ describe("cli commands", () => {
       overwrite: undefined,
       cwd: "/tmp/project",
       path: "src/hooks",
+      lang: undefined,
     });
     expect(installHookMock).toHaveBeenNthCalledWith(2, {
       hook: "use-toggle",
@@ -65,8 +69,44 @@ describe("cli commands", () => {
       overwrite: undefined,
       cwd: "/tmp/project",
       path: "src/hooks",
+      lang: undefined,
     });
     expect(process.exitCode).toBe(1);
+  });
+
+  it("forwards the requested js language to installHook", async () => {
+    const { handleAddCommand } = await import("../src/cli/commands");
+
+    installHookMock.mockResolvedValueOnce(undefined);
+
+    await handleAddCommand(["use-counter"], {
+      yes: true,
+      cwd: "/tmp/project",
+      js: true,
+    });
+
+    expect(installHookMock).toHaveBeenCalledWith({
+      hook: "use-counter",
+      yes: true,
+      overwrite: undefined,
+      cwd: "/tmp/project",
+      path: undefined,
+      lang: "js",
+    });
+  });
+
+  it("rejects mutually exclusive js and ts flags before installation", async () => {
+    const { handleAddCommand } = await import("../src/cli/commands");
+
+    await expect(
+      handleAddCommand(["use-counter"], {
+        js: true,
+        ts: true,
+        cwd: "/tmp/project",
+      }),
+    ).rejects.toThrow("Cannot use --js and --ts together.");
+
+    expect(installHookMock).not.toHaveBeenCalled();
   });
 
   it("falls back to similar hooks in list json output when direct matches are absent", async () => {
@@ -107,6 +147,44 @@ describe("cli commands", () => {
         null,
         2,
       ),
+    );
+  });
+
+  it("prefers ts content when previewing variant-based hooks", async () => {
+    const { handleViewCommand } = await import("../src/cli/commands");
+
+    fetchRegistryItemMock.mockResolvedValue({
+      name: "use-counter",
+      type: "registry:hook",
+      files: [
+        {
+          type: "registry:hook",
+          variants: {
+            ts: {
+              path: "registry/use-counter.ts",
+              content: "export function useCounter(): number { return 1; }\n",
+            },
+            js: {
+              path: "registry/use-counter.js",
+              content: "export function useCounter() { return 1; }\n",
+            },
+          },
+        },
+      ],
+    });
+
+    await handleViewCommand(["use-counter"], { format: "code" });
+
+    const output = consoleLogSpy.mock.calls
+      .flat()
+      .map((value) => String(value))
+      .join("\n");
+
+    expect(output).toContain("registry/use-counter.ts [ts]");
+    expect(output).toContain("registry/use-counter.js [js]");
+    expect(output).toContain("Code Preview (registry/use-counter.ts [ts]):");
+    expect(output).toContain(
+      "export function useCounter(): number { return 1; }",
     );
   });
 });

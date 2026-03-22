@@ -4,6 +4,7 @@ import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  detectProjectLanguage,
   detectHookSource,
   findSimilarHooks,
   formatHookName,
@@ -11,8 +12,10 @@ import {
   getImportPathFromProjectRoot,
   getHooksDir,
   hasNextDependency,
+  normalizeRegistryFileForLanguage,
   readHookFromLocalPath,
   removeUseClientDirective,
+  resolveInstallLanguage,
   resolveHookInstallPath,
   validateHookName,
 } from "../src/core/utils";
@@ -189,6 +192,123 @@ export const useCounter = () => 1;
     await fs.writeFile(path.join(tempDir, "pnpm-lock.yaml"), "lockfile", "utf8");
 
     await expect(getPackageManager(tempDir)).resolves.toBe("pnpm");
+  });
+
+  it("detects the project language from tsconfig.json", async () => {
+    await fs.writeFile(path.join(tempDir, "tsconfig.json"), "{}", "utf8");
+
+    await expect(detectProjectLanguage(tempDir)).resolves.toBe("ts");
+  });
+
+  it("detects the project language from app-specific tsconfig files", async () => {
+    await fs.writeFile(path.join(tempDir, "tsconfig.app.json"), "{}", "utf8");
+
+    await expect(detectProjectLanguage(tempDir)).resolves.toBe("ts");
+  });
+
+  it("treats jsconfig.json as a javascript project marker", async () => {
+    await fs.writeFile(path.join(tempDir, "jsconfig.json"), "{}", "utf8");
+
+    await expect(detectProjectLanguage(tempDir)).resolves.toBe("js");
+  });
+
+  it("detects the project language from typescript source files", async () => {
+    await fs.ensureDir(path.join(tempDir, "src"));
+    await fs.writeFile(
+      path.join(tempDir, "src", "index.tsx"),
+      "export const App = () => null;\n",
+      "utf8",
+    );
+
+    await expect(detectProjectLanguage(tempDir)).resolves.toBe("ts");
+  });
+
+  it("detects the project language from javascript source files when ts files are absent", async () => {
+    await fs.ensureDir(path.join(tempDir, "src"));
+    await fs.writeFile(
+      path.join(tempDir, "src", "index.jsx"),
+      "export const App = () => null;\n",
+      "utf8",
+    );
+
+    await expect(detectProjectLanguage(tempDir)).resolves.toBe("js");
+  });
+
+  it("falls back to package metadata when source files are absent", async () => {
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      devDependencies: {
+        typescript: "^5.0.0",
+      },
+    });
+
+    await expect(detectProjectLanguage(tempDir)).resolves.toBe("ts");
+  });
+
+  it("falls back to js when tsconfig.json is absent", async () => {
+    await expect(detectProjectLanguage(tempDir)).resolves.toBe("js");
+  });
+
+  it("prefers the explicit install language over project detection", async () => {
+    await fs.writeFile(path.join(tempDir, "tsconfig.json"), "{}", "utf8");
+
+    await expect(
+      resolveInstallLanguage({ lang: "js" }, tempDir),
+    ).resolves.toBe("js");
+  });
+
+  it("uses project detection when no explicit install language is provided", async () => {
+    await fs.writeFile(path.join(tempDir, "tsconfig.json"), "{}", "utf8");
+
+    await expect(
+      resolveInstallLanguage({ lang: undefined }, tempDir),
+    ).resolves.toBe("ts");
+  });
+
+  it("normalizes registry files for the requested language", () => {
+    expect(
+      normalizeRegistryFileForLanguage(
+        {
+          type: "registry:hook",
+          variants: {
+            ts: {
+              path: "registry/use-counter.ts",
+              target: "hooks/use-counter.ts",
+              content: "export function useCounter(): number { return 1; }\n",
+            },
+            js: {
+              path: "registry/use-counter.js",
+              target: "hooks/use-counter.js",
+              content: "export function useCounter() { return 1; }\n",
+            },
+          },
+        },
+        "js",
+      ),
+    ).toEqual({
+      path: "registry/use-counter.js",
+      target: "hooks/use-counter.js",
+      content: "export function useCounter() { return 1; }\n",
+      type: "registry:hook",
+    });
+  });
+
+  it("keeps legacy registry files unchanged during normalization", () => {
+    expect(
+      normalizeRegistryFileForLanguage(
+        {
+          path: "registry/use-counter.ts",
+          target: "hooks/use-counter.ts",
+          content: "export function useCounter(): number { return 1; }\n",
+          type: "registry:hook",
+        },
+        "js",
+      ),
+    ).toEqual({
+      path: "registry/use-counter.ts",
+      target: "hooks/use-counter.ts",
+      content: "export function useCounter(): number { return 1; }\n",
+      type: "registry:hook",
+    });
   });
 
   it("detects whether the project already depends on next", async () => {
