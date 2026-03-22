@@ -2,10 +2,13 @@ import { defineConfig } from "tsup";
 
 export default defineConfig({
   entry: ["./src/index.ts"],
+  platform: "node",
   format: ["cjs"],
-  dts: true,
+  dts: false,
   clean: true,
   minify: "terser",
-  target: "es2018",
+  target: "node20",
   treeshake: true,
+  splitting: false,
+  sourcemap: false,
 });

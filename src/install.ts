@@ -15,12 +15,14 @@ import {
   findSimilarHooks,
   formatHookName,
   getHooksDir,
+  getImportPathFromProjectRoot,
   getPackageManager,
   hasNextDependency,
   installDependencies,
   promptForConfirmation,
   readHookFromLocalPath,
   removeUseClientDirective,
+  resolveHookInstallPath,
   validateHookName,
 } from "./utils";
 
@@ -49,6 +51,7 @@ const registryItemCache = new Map<string, RegistryItem>();
 interface TransactionState {
   writtenFiles: string[];
   tempFiles: string[];
+  fileBackups: Map<string, string | null>;
   installedDependencies: {
     dependencies: string[];
     devDependencies: string[];
@@ -215,10 +218,23 @@ async function writeFileAtomic(
   transaction.tempFiles.push(tempPath);
 
   try {
+    if (!transaction.fileBackups.has(filePath)) {
+      if (await fs.pathExists(filePath)) {
+        transaction.fileBackups.set(
+          filePath,
+          await fs.readFile(filePath, "utf-8"),
+        );
+      } else {
+        transaction.fileBackups.set(filePath, null);
+      }
+    }
+
     await fs.ensureDir(path.dirname(filePath));
     await fs.writeFile(tempPath, content, "utf-8");
     await fs.move(tempPath, filePath, { overwrite: true });
-    transaction.writtenFiles.push(filePath);
+    if (!transaction.writtenFiles.includes(filePath)) {
+      transaction.writtenFiles.push(filePath);
+    }
     transaction.tempFiles = transaction.tempFiles.filter((f) => f !== tempPath);
   } catch (error) {
     if (await fs.pathExists(tempPath)) {
@@ -240,10 +256,17 @@ async function rollbackTransaction(
 
   const errors: string[] = [];
 
-  for (const file of transaction.writtenFiles) {
+  for (const file of [...transaction.writtenFiles].reverse()) {
     try {
-      if (await fs.pathExists(file)) {
-        await fs.remove(file);
+      const backup = transaction.fileBackups.get(file);
+
+      if (backup === undefined || backup === null) {
+        if (await fs.pathExists(file)) {
+          await fs.remove(file);
+        }
+      } else {
+        await fs.ensureDir(path.dirname(file));
+        await fs.writeFile(file, backup, "utf-8");
       }
     } catch (error) {
       errors.push(`Failed to remove ${file}: ${error}`);
@@ -314,6 +337,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
   const transaction: TransactionState = {
     writtenFiles: [],
     tempFiles: [],
+    fileBackups: new Map(),
     installedDependencies: {
       dependencies: [],
       devDependencies: [],
@@ -400,7 +424,11 @@ export async function installHook(options: InstallOptions): Promise<void> {
           const hasNext = await hasNextDependency(cwd);
 
           for (const file of depHookFiles) {
-            const targetPath = path.join(hooksDir, path.basename(file.path));
+            const targetPath = resolveHookInstallPath(
+              hooksDir,
+              file.path,
+              file.target,
+            );
 
             if (file.content) {
               let content = file.content;
@@ -505,10 +533,24 @@ export async function installHook(options: InstallOptions): Promise<void> {
     }
 
     const hookFiles = registryItem.files || [];
+    const hookFileTargets = hookFiles.map((file) => {
+      try {
+        return {
+          file,
+          targetPath: resolveHookInstallPath(hooksDir, file.path, file.target),
+        };
+      } catch (error) {
+        throw new InstallationError(
+          error instanceof Error
+            ? error.message
+            : `Invalid hook target path for ${file.path}`,
+          "INVALID_TARGET_PATH",
+        );
+      }
+    });
     const existingFiles: string[] = [];
 
-    for (const file of hookFiles) {
-      const targetPath = path.join(hooksDir, path.basename(file.path));
+    for (const { targetPath } of hookFileTargets) {
       if (await fileExists(targetPath)) {
         existingFiles.push(targetPath);
       }
@@ -544,9 +586,8 @@ export async function installHook(options: InstallOptions): Promise<void> {
     let filesInstalled = 0;
     const totalFiles = hookFiles.length;
 
-    for (let i = 0; i < hookFiles.length; i++) {
-      const file = hookFiles[i];
-      const targetPath = path.join(hooksDir, path.basename(file.path));
+    for (let i = 0; i < hookFileTargets.length; i++) {
+      const { file, targetPath } = hookFileTargets[i];
 
       if (file.content) {
         spinner.text = `Installing hook files... (${i + 1}/${totalFiles}) ${path.basename(file.path)}`;
@@ -665,9 +706,9 @@ export async function installHook(options: InstallOptions): Promise<void> {
       )
       .join("");
 
-    const firstFile = hookFiles[0]?.path || "";
-    const importPath = firstFile
-      ? `./hooks/${path.basename(firstFile, path.extname(firstFile))}`
+    const firstTargetPath = hookFileTargets[0]?.targetPath || "";
+    const importPath = firstTargetPath
+      ? getImportPathFromProjectRoot(cwd, firstTargetPath)
       : `./hooks/${hookName}`;
 
     console.log(
@@ -789,6 +830,19 @@ export async function installHook(options: InstallOptions): Promise<void> {
         console.log();
         console.log(chalk.gray("See hook format documentation:"));
         console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
+      } else if (error.code === "INVALID_TARGET_PATH") {
+        console.error(chalk.red(`❌ ${error.message}`));
+        console.log();
+        console.log(
+          chalk.yellow(
+            "💡 Hook target paths must stay inside the configured hooks directory.",
+          ),
+        );
+        console.log(
+          chalk.cyan(
+            "  • Remove absolute paths or ../ segments from registry hook targets",
+          ),
+        );
       } else {
         console.error(chalk.red(`❌ Error: ${error.message}`));
         if (error.code) {

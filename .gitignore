@@ -90,3 +90,10 @@ jspm_packages/
 
 # TernJS port file
 .tern-port
+
+# Package lock files
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+bun.lock
+bun.lockb

@@ -77,6 +77,7 @@ export async function handleAddCommand(
     console.log(chalk.green(`✅ Successfully installed: ${successCount}`));
     if (failCount > 0) {
       console.log(chalk.yellow(`⚠️  Failed: ${failCount}`));
+      process.exitCode = 1;
     }
     console.log();
   } else {

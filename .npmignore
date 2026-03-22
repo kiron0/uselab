@@ -58,3 +58,12 @@ coverage/
 # Temporary files
 *.tmp
 *.temp
+
+# Test files
+test/
+tests/
+__tests__/
+*.test.js
+*.test.ts
+*.spec.js
+*.spec.ts

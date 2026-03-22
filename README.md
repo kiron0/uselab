@@ -7,6 +7,8 @@ A command-line tool for installing UseKit hooks into your React projects. Simpli
 
 ## Installation
 
+Requires Node.js 20 or newer.
+
 ```bash
 npm install -g uselab
 ```
@@ -66,6 +68,12 @@ Visit [usekit.kiron.dev](https://usekit.kiron.dev) to browse all available hooks
 For detailed documentation, command options, examples, and more, visit:
 
 **https://usekit.kiron.dev/docs/cli**
+
+## Development
+
+```bash
+npm run check
+```
 
 ## License
 

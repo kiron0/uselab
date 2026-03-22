@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import fs from "fs-extra";
 import inquirer from "inquirer";
+import os from "os";
 import path from "path";
 
 import { CLI_CONFIG } from "./config";
@@ -119,6 +120,60 @@ export function formatHookName(hookName: string): string {
     .toLowerCase();
 }
 
+function expandHomePath(filePath: string): string {
+  if (filePath === "~") {
+    return os.homedir();
+  }
+
+  if (filePath.startsWith("~/")) {
+    return path.join(os.homedir(), filePath.slice(2));
+  }
+
+  return filePath;
+}
+
+export function resolveHookInstallPath(
+  hooksDir: string,
+  filePath: string,
+  targetPath?: string,
+): string {
+  const hooksRoot = path.resolve(hooksDir);
+  const requestedPath = (targetPath || filePath).replace(/\\/g, "/");
+  const normalizedPath = requestedPath
+    .replace(/^\.\/+/, "")
+    .replace(/^src\/hooks\//, "")
+    .replace(/^hooks\//, "");
+  const fallbackPath = path.basename(filePath);
+  const resolvedPath = path.resolve(hooksRoot, normalizedPath || fallbackPath);
+
+  if (
+    resolvedPath !== hooksRoot &&
+    !resolvedPath.startsWith(`${hooksRoot}${path.sep}`)
+  ) {
+    throw new Error(
+      `Invalid hook target path: ${targetPath || filePath}. Paths must stay within ${hooksRoot}.`,
+    );
+  }
+
+  return resolvedPath;
+}
+
+export function getImportPathFromProjectRoot(
+  cwd: string,
+  filePath: string,
+): string {
+  const relativePath = path.relative(cwd, filePath);
+  const withoutExtension = relativePath.slice(
+    0,
+    relativePath.length - path.extname(relativePath).length,
+  );
+  const normalizedPath = withoutExtension.replace(/\\/g, "/");
+
+  return normalizedPath.startsWith(".")
+    ? normalizedPath
+    : `./${normalizedPath}`;
+}
+
 async function fetchWithFallback(
   primaryUrl: string,
   fallbackUrl: string,
@@ -189,7 +244,7 @@ export async function readHookFromLocalPath(
   cwd: string = process.cwd(),
 ): Promise<any> {
   try {
-    const resolvedPath = path.resolve(cwd, filePath);
+    const resolvedPath = path.resolve(cwd, expandHomePath(filePath));
 
     if (!(await fileExists(resolvedPath))) {
       throw new Error(`Hook file not found: ${resolvedPath}`);

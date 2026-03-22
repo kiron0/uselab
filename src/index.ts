@@ -246,6 +246,7 @@ Behavior:
 program
   .command("search")
   .description("Search for hooks in the registry")
+  .argument("[query]", "Search query string")
   .option("-q, --query <query>", "Search query string")
   .option("-l, --limit <number>", "Maximum number of results", "100")
   .option("-o, --offset <number>", "Number of results to skip", "0")
@@ -276,10 +277,13 @@ Behavior:
   - Shows hook name, title, and description
 `,
   )
-  .action(async (options: any) => {
+  .action(async (query: string | undefined, options: any) => {
     try {
       const { handleSearchCommand } = await import("./commands");
-      await handleSearchCommand(options);
+      await handleSearchCommand({
+        ...options,
+        query: options.query || query,
+      });
     } catch (error) {
       console.error(chalk.red(`Error: ${error}`));
       console.log(chalk.gray("Visit the registry to see all available hooks:"));
