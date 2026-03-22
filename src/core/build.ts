@@ -1,8 +1,8 @@
+import { transformSync } from "@babel/core";
+import presetTypeScript from "@babel/preset-typescript";
 import chalk from "chalk";
 import fs from "fs-extra";
 import path from "path";
-import prettier from "prettier";
-import ts from "typescript";
 
 import { Registry, RegistryItem, RegistryItemFile } from "./types";
 
@@ -28,25 +28,43 @@ function toJavaScriptPath(filePath: string): string {
   return filePath;
 }
 
+function normalizeGeneratedJavaScriptLayout(content: string): string {
+  return (
+    content
+      .replace(/;(\r?\n)/g, "$1")
+      .replace(/(\r?\n){3,}/g, "\n\n")
+      .trimEnd() + "\n"
+  );
+}
+
 async function transpileTypeScriptToJavaScript(
   content: string,
   filePath: string,
 ): Promise<string> {
-  const transpiled = ts.transpileModule(content, {
-    compilerOptions: {
-      module: ts.ModuleKind.ESNext,
-      target: ts.ScriptTarget.ES2020,
-      jsx: filePath.endsWith(".tsx") ? ts.JsxEmit.Preserve : ts.JsxEmit.None,
-    },
-    fileName: filePath,
-  }).outputText;
-
-  return prettier.format(transpiled, {
-    parser: filePath.endsWith(".tsx") ? "babel-ts" : "babel",
-    semi: false,
-    singleQuote: false,
-    trailingComma: "all",
+  const transformed = transformSync(content, {
+    filename: filePath,
+    babelrc: false,
+    configFile: false,
+    comments: true,
+    compact: false,
+    retainLines: true,
+    presets: [
+      [
+        presetTypeScript,
+        {
+          allExtensions: true,
+          isTSX: filePath.endsWith(".tsx"),
+          onlyRemoveTypeImports: true,
+        },
+      ],
+    ],
   });
+
+  if (!transformed?.code) {
+    throw new Error(`Failed to transpile TypeScript file: ${filePath}`);
+  }
+
+  return normalizeGeneratedJavaScriptLayout(transformed.code);
 }
 
 async function buildRegistryFile(

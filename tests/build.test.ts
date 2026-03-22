@@ -1,30 +1,42 @@
+import { transformSync } from "@babel/core";
+import presetTypeScript from "@babel/preset-typescript";
 import fs from "fs-extra";
 import os from "os";
 import path from "path";
-import prettier from "prettier";
-import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildRegistry } from "../src/core/build";
 
 function transpile(content: string, filePath: string): string {
-  return ts.transpileModule(content, {
-    compilerOptions: {
-      module: ts.ModuleKind.ESNext,
-      target: ts.ScriptTarget.ES2020,
-      jsx: filePath.endsWith(".tsx") ? ts.JsxEmit.Preserve : ts.JsxEmit.None,
-    },
-    fileName: filePath,
-  }).outputText;
-}
-
-async function prettierFormat(content: string): Promise<string> {
-  return prettier.format(content, {
-    parser: "babel",
-    semi: false,
-    singleQuote: false,
-    trailingComma: "all",
+  const transformed = transformSync(content, {
+    filename: filePath,
+    babelrc: false,
+    configFile: false,
+    comments: true,
+    compact: false,
+    retainLines: true,
+    presets: [
+      [
+        presetTypeScript,
+        {
+          allExtensions: true,
+          isTSX: filePath.endsWith(".tsx"),
+          onlyRemoveTypeImports: true,
+        },
+      ],
+    ],
   });
+
+  if (!transformed?.code) {
+    throw new Error(`Failed to transpile ${filePath}`);
+  }
+
+  return (
+    transformed.code
+      .replace(/;(\r?\n)/g, "$1")
+      .replace(/(\r?\n){3,}/g, "\n\n")
+      .trimEnd() + "\n"
+  );
 }
 
 describe("buildRegistry", () => {
@@ -97,9 +109,7 @@ describe("buildRegistry", () => {
             },
             js: {
               path: "src/hooks/use-counter.js",
-              content: await prettierFormat(
-                transpile(sourceContent, "src/hooks/use-counter.ts"),
-              ),
+              content: transpile(sourceContent, "src/hooks/use-counter.ts"),
               target: "hooks/use-counter.js",
             },
           },
@@ -171,9 +181,7 @@ describe("buildRegistry", () => {
             js: {
               path: "src/hooks/use-counter.js",
               target: "hooks/use-counter.js",
-              content: await prettierFormat(
-                transpile(sourceContent, "src/hooks/use-counter.ts"),
-              ),
+              content: transpile(sourceContent, "src/hooks/use-counter.ts"),
             },
           },
         },
@@ -276,6 +284,8 @@ describe("buildRegistry", () => {
     expect(jsContent).toContain('import * as React from "react"');
     expect(jsContent).toContain("React.useEffect(() => {");
     expect(jsContent).toContain("return { ready }");
+    expect(jsContent).toContain("\n\nexport function useSocket");
+    expect(jsContent).not.toContain('import * as React from "react";');
     expect(jsContent).not.toContain("return { ready };");
   });
 
