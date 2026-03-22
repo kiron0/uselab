@@ -59,7 +59,7 @@ describe("buildRegistry", () => {
     const outputPath = path.join(tempDir, "dist/use-counter.json");
     await expect(fs.pathExists(outputPath)).resolves.toBe(true);
     await expect(fs.readJson(outputPath)).resolves.toEqual({
-      $schema: "https://ui.shadcn.com/schema/registry-item.json",
+      $schema: "https://usekit.vercel.app/schema/registry-item.json",
       name: "use-counter",
       type: "registry:hook",
       title: "Use Counter",

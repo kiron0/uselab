@@ -56,7 +56,7 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
     );
 
     const hookJson: RegistryItem & { $schema?: string } = {
-      $schema: "https://ui.shadcn.com/schema/registry-item.json",
+      $schema: "https://usekit.vercel.app/schema/registry-item.json",
       name: item.name,
       type: item.type,
       title: item.title,
