@@ -185,7 +185,9 @@ Examples:
         await handleListCommand(options);
       } catch (error) {
         console.error(chalk.red(`Error: ${error}`));
-        console.log(chalk.gray("Visit the registry to see all available hooks:"));
+        console.log(
+          chalk.gray("Visit the registry to see all available hooks:"),
+        );
         console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
 
         console.log();
@@ -222,7 +224,9 @@ Examples:
         });
       } catch (error) {
         console.error(chalk.red(`Error: ${error}`));
-        console.log(chalk.gray("Visit the registry to see all available hooks:"));
+        console.log(
+          chalk.gray("Visit the registry to see all available hooks:"),
+        );
         console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
 
         console.log();
@@ -280,13 +284,13 @@ Reads a registry file and writes built hook JSON files to the output directory.
   return program;
 }
 
-export function runCLI(argv: string[] = process.argv): void {
+export async function runCLI(argv: string[] = process.argv): Promise<void> {
   registerProcessHandlers();
 
   const program = createProgram();
 
   try {
-    program.parse(argv);
+    await program.parseAsync(argv);
   } catch (error: any) {
     if (
       error.code === "commander.help" ||

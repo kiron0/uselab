@@ -82,6 +82,9 @@ async function retryWithBackoff<T>(
       return await fn();
     } catch (error) {
       lastError = error;
+      if (error instanceof InstallationError) {
+        throw error;
+      }
       if (attempt < maxRetries) {
         await new Promise((resolve) => setTimeout(resolve, delay));
         delay = Math.min(
@@ -106,21 +109,20 @@ async function fetchWithTimeout(
   const timeoutId = setTimeout(() => controller.abort(), timeout);
 
   try {
-    const response = await fetch(url, {
+    return await fetch(url, {
       signal: controller.signal,
       headers: {
         "User-Agent": `${CLI_CONFIG.name}/${CLI_CONFIG.version}`,
         Accept: "application/json",
       },
     });
-    clearTimeout(timeoutId);
-    return response;
   } catch (error) {
-    clearTimeout(timeoutId);
     if (error instanceof Error && error.name === "AbortError") {
       throw new NetworkError(`Request timeout after ${timeout}ms`);
     }
     throw error;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -258,6 +260,37 @@ async function shouldSkipWrite(
   }
 }
 
+async function assertSafeInstallPath(
+  hooksDir: string,
+  filePath: string,
+): Promise<void> {
+  const resolvedHooksDir = path.resolve(hooksDir);
+  const relativePath = path.relative(resolvedHooksDir, path.resolve(filePath));
+  const realHooksDir = await fs.realpath(resolvedHooksDir);
+  let currentPath = realHooksDir;
+
+  for (const segment of relativePath.split(path.sep).slice(0, -1)) {
+    currentPath = path.join(currentPath, segment);
+
+    if (!(await fs.pathExists(currentPath))) {
+      continue;
+    }
+
+    const realCurrentPath = await fs.realpath(currentPath);
+    if (
+      realCurrentPath !== realHooksDir &&
+      !realCurrentPath.startsWith(`${realHooksDir}${path.sep}`)
+    ) {
+      throw new InstallationError(
+        `Invalid hook target path: ${filePath}. Symlink resolves outside ${hooksDir}.`,
+        "INVALID_TARGET_PATH",
+      );
+    }
+
+    currentPath = realCurrentPath;
+  }
+}
+
 const gracefulInstallationShutdown = async (transaction?: TransactionState) => {
   console.log();
   console.log(chalk.yellow("⏹️  Installation interrupted"));
@@ -303,7 +336,9 @@ export async function installHook(options: InstallOptions): Promise<void> {
   const overwriteFlag = Boolean(options.overwrite || options.yes);
   const installLanguage = await resolveInstallLanguage(options, cwd);
   let warnedAboutLegacyJsInstall = false;
-  const resolveFileForInstall = (file: NonNullable<RegistryItem["files"]>[number]) => {
+  const resolveFileForInstall = (
+    file: NonNullable<RegistryItem["files"]>[number],
+  ) => {
     if (
       installLanguage === "js" &&
       !hasLanguageVariants(file) &&
@@ -401,8 +436,9 @@ export async function installHook(options: InstallOptions): Promise<void> {
               file.path,
               file.target,
             );
+            await assertSafeInstallPath(hooksDir, targetPath);
 
-            if (file.content) {
+            if (file.content !== undefined) {
               let content = file.content;
 
               if (!hasNext) {
@@ -522,6 +558,12 @@ export async function installHook(options: InstallOptions): Promise<void> {
         );
       }
     });
+
+    await Promise.all(
+      hookFileTargets.map(({ targetPath }) =>
+        assertSafeInstallPath(hooksDir, targetPath),
+      ),
+    );
     const existingFiles: string[] = [];
 
     for (const { targetPath } of hookFileTargets) {
@@ -563,7 +605,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
     for (let i = 0; i < hookFileTargets.length; i++) {
       const { file, targetPath } = hookFileTargets[i];
 
-      if (file.content) {
+      if (file.content !== undefined) {
         spinner.text = `Installing hook files... (${i + 1}/${totalFiles}) ${path.basename(file.path)}`;
 
         let content = file.content;

@@ -4,7 +4,7 @@ import chalk from "chalk";
 import fs from "fs-extra";
 import path from "path";
 
-import { Registry, RegistryItem, RegistryItemFile } from "./types";
+import { RegistryItem, RegistryItemFile, registrySchema } from "./types";
 
 export interface BuildOptions {
   registry: string;
@@ -29,12 +29,42 @@ function toJavaScriptPath(filePath: string): string {
 }
 
 function normalizeGeneratedJavaScriptLayout(content: string): string {
-  return (
-    content
-      .replace(/;(\r?\n)/g, "$1")
-      .replace(/(\r?\n){3,}/g, "\n\n")
-      .trimEnd() + "\n"
-  );
+  return content.replace(/(\r?\n){3,}/g, "\n\n").trimEnd() + "\n";
+}
+
+function resolveSourcePath(cwd: string, filePath: string): string {
+  const sourceRoot = path.resolve(cwd);
+  const resolvedPath = path.resolve(sourceRoot, filePath);
+
+  if (
+    resolvedPath !== sourceRoot &&
+    !resolvedPath.startsWith(`${sourceRoot}${path.sep}`)
+  ) {
+    throw new Error(
+      `Invalid source path: ${filePath}. Paths must stay within ${sourceRoot}.`,
+    );
+  }
+
+  return resolvedPath;
+}
+
+async function assertRealSourcePathWithinCwd(
+  cwd: string,
+  sourcePath: string,
+): Promise<void> {
+  const [realSourceRoot, realSourcePath] = await Promise.all([
+    fs.realpath(path.resolve(cwd)),
+    fs.realpath(sourcePath),
+  ]);
+
+  if (
+    realSourcePath !== realSourceRoot &&
+    !realSourcePath.startsWith(`${realSourceRoot}${path.sep}`)
+  ) {
+    throw new Error(
+      `Invalid source path: ${sourcePath}. Symlink resolves outside ${cwd}.`,
+    );
+  }
 }
 
 async function transpileTypeScriptToJavaScript(
@@ -52,8 +82,6 @@ async function transpileTypeScriptToJavaScript(
       [
         presetTypeScript,
         {
-          allExtensions: true,
-          isTSX: filePath.endsWith(".tsx"),
           onlyRemoveTypeImports: true,
         },
       ],
@@ -72,11 +100,12 @@ async function buildRegistryFile(
   cwd: string,
 ): Promise<RegistryItemFile> {
   if ("variants" in file) {
-    const tsFilePath = path.resolve(cwd, file.variants.ts.path);
+    const tsFilePath = resolveSourcePath(cwd, file.variants.ts.path);
 
     if (!(await fs.pathExists(tsFilePath))) {
       throw new Error(`File not found: ${tsFilePath}`);
     }
+    await assertRealSourcePathWithinCwd(cwd, tsFilePath);
 
     const tsContent = await fs.readFile(tsFilePath, "utf-8");
     const jsContent = await transpileTypeScriptToJavaScript(
@@ -101,11 +130,12 @@ async function buildRegistryFile(
     };
   }
 
-  const filePath = path.resolve(cwd, file.path);
+  const filePath = resolveSourcePath(cwd, file.path);
 
   if (!(await fs.pathExists(filePath))) {
     throw new Error(`File not found: ${filePath}`);
   }
+  await assertRealSourcePathWithinCwd(cwd, filePath);
 
   const content = await fs.readFile(filePath, "utf-8");
 
@@ -144,7 +174,15 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
     throw new Error(`Registry file not found: ${registryPath}`);
   }
 
-  const registry: Registry = await fs.readJson(registryPath);
+  const registryResult = registrySchema.safeParse(
+    await fs.readJson(registryPath),
+  );
+
+  if (!registryResult.success) {
+    throw new Error(`Invalid registry format: ${registryResult.error.message}`);
+  }
+
+  const registry = registryResult.data;
 
   if (!registry.items || registry.items.length === 0) {
     console.log(chalk.yellow("No items found in registry"));
@@ -155,7 +193,15 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
 
   console.log(chalk.blue(`Building ${registry.items.length} hooks...`));
 
+  let builtCount = 0;
+
   for (const item of registry.items) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(item.name)) {
+      throw new Error(
+        `Invalid registry item name: ${item.name}. Names must use kebab-case.`,
+      );
+    }
+
     if (!item.files || item.files.length === 0) {
       console.log(chalk.yellow(`Skipping ${item.name}: no files`));
       continue;
@@ -179,11 +225,10 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
 
     const hookOutputPath = path.join(outputPath, `${item.name}.json`);
     await fs.writeJson(hookOutputPath, hookJson, { spaces: 2 });
+    builtCount++;
 
     console.log(chalk.green(`✓ Built ${item.name}`));
   }
 
-  console.log(
-    chalk.green(`\n✅ Successfully built ${registry.items.length} hooks`),
-  );
+  console.log(chalk.green(`\n✅ Successfully built ${builtCount} hooks`));
 }

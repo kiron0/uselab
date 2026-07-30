@@ -5,10 +5,14 @@ import { execFileSync } from "child_process";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 function runNodeCli(args: string[], cwd: string): void {
-  execFileSync("node", [path.join(process.cwd(), "dist", "index.js"), ...args], {
-    cwd,
-    stdio: "pipe",
-  });
+  execFileSync(
+    "node",
+    [path.join(process.cwd(), "dist", "index.js"), ...args],
+    {
+      cwd,
+      stdio: "pipe",
+    },
+  );
 }
 
 describe("compiled cli", () => {
@@ -88,7 +92,14 @@ describe("compiled cli", () => {
     );
 
     runNodeCli(
-      ["add", "./fixtures/use-socket.json", "--cwd", consumerProject, "--yes", "--js"],
+      [
+        "add",
+        "./fixtures/use-socket.json",
+        "--cwd",
+        consumerProject,
+        "--yes",
+        "--js",
+      ],
       consumerProject,
     );
 

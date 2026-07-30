@@ -13,6 +13,7 @@ import {
   getHooksDir,
   hasNextDependency,
   normalizeRegistryFileForLanguage,
+  installDependencies,
   readHookFromLocalPath,
   removeUseClientDirective,
   resolveInstallLanguage,
@@ -106,13 +107,13 @@ describe("utils", () => {
       files: [],
     });
 
-    await expect(readHookFromLocalPath("~/fixtures/use-toggle.json")).resolves.toEqual(
-      {
-        name: "use-toggle",
-        type: "registry:hook",
-        files: [],
-      },
-    );
+    await expect(
+      readHookFromLocalPath("~/fixtures/use-toggle.json"),
+    ).resolves.toEqual({
+      name: "use-toggle",
+      type: "registry:hook",
+      files: [],
+    });
   });
 
   it("throws a useful error when the local hook file is missing", async () => {
@@ -171,10 +172,7 @@ export const useCounter = () => 1;
     const hooksDir = path.join(tempDir, "src/hooks");
 
     expect(
-      resolveHookInstallPath(
-        hooksDir,
-        "registry/hooks/use-counter.js",
-      ),
+      resolveHookInstallPath(hooksDir, "registry/hooks/use-counter.js"),
     ).toBe(path.join(hooksDir, "use-counter.js"));
   });
 
@@ -212,9 +210,19 @@ export const useCounter = () => 1;
   });
 
   it("detects the package manager from lockfiles", async () => {
-    await fs.writeFile(path.join(tempDir, "pnpm-lock.yaml"), "lockfile", "utf8");
+    await fs.writeFile(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      "lockfile",
+      "utf8",
+    );
 
     await expect(getPackageManager(tempDir)).resolves.toBe("pnpm");
+  });
+
+  it("rejects dependency specifiers that inject package-manager options", async () => {
+    await expect(
+      installDependencies(["--prefix=/tmp/out"], [], tempDir, "npm"),
+    ).rejects.toThrow("Invalid package specifier");
   });
 
   it("detects the project language from tsconfig.json", async () => {
@@ -274,9 +282,9 @@ export const useCounter = () => 1;
   it("prefers the explicit install language over project detection", async () => {
     await fs.writeFile(path.join(tempDir, "tsconfig.json"), "{}", "utf8");
 
-    await expect(
-      resolveInstallLanguage({ lang: "js" }, tempDir),
-    ).resolves.toBe("js");
+    await expect(resolveInstallLanguage({ lang: "js" }, tempDir)).resolves.toBe(
+      "js",
+    );
   });
 
   it("uses project detection when no explicit install language is provided", async () => {

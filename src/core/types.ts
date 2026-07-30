@@ -54,7 +54,9 @@ export type RegistryItem = z.infer<typeof registryItemSchema>;
 export type Registry = z.infer<typeof registrySchema>;
 export type RegistryFileLanguage = z.infer<typeof registryFileLanguageSchema>;
 export type RegistryItemFile = z.infer<typeof registryItemFileSchema>;
-export type RegistryItemFileVariant = z.infer<typeof registryItemFileVariantSchema>;
+export type RegistryItemFileVariant = z.infer<
+  typeof registryItemFileVariantSchema
+>;
 
 export interface Config {
   hooks?: string;

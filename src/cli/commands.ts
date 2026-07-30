@@ -4,7 +4,9 @@ import path from "path";
 import { CLI_CONFIG } from "../core/config";
 import { RegistryFileLanguage, RegistryItemFile } from "../core/types";
 
-function resolveRequestedInstallLanguage(options: any): RegistryFileLanguage | undefined {
+function resolveRequestedInstallLanguage(
+  options: any,
+): RegistryFileLanguage | undefined {
   if (options.js && options.ts) {
     throw new Error("Cannot use --js and --ts together.");
   }
@@ -22,10 +24,7 @@ function resolveRequestedInstallLanguage(options: any): RegistryFileLanguage | u
 
 function formatViewFileLabel(file: RegistryItemFile): string[] {
   if ("variants" in file) {
-    return [
-      `${file.variants.ts.path} [ts]`,
-      `${file.variants.js.path} [js]`,
-    ];
+    return [`${file.variants.ts.path} [ts]`, `${file.variants.js.path} [js]`];
   }
 
   return [file.path];
@@ -33,7 +32,8 @@ function formatViewFileLabel(file: RegistryItemFile): string[] {
 
 function getMainPreviewFile(
   files: RegistryItemFile[],
-): { path: string; content?: string; lang: "ts" | "js" | "legacy" } | undefined {
+):
+  { path: string; content?: string; lang: "ts" | "js" | "legacy" } | undefined {
   for (const file of files) {
     if ("variants" in file && file.variants.ts.content) {
       return {
@@ -214,6 +214,7 @@ export async function handleViewCommand(
   options: any,
 ): Promise<void> {
   const { fetchRegistryItem, formatHookName } = await import("../core/utils");
+  const jsonResults: unknown[] = [];
 
   if (!hooks || hooks.length === 0) {
     console.log(chalk.blue("📖 View Hook Details"));
@@ -244,7 +245,7 @@ export async function handleViewCommand(
   for (let i = 0; i < hooks.length; i++) {
     const hookName = formatHookName(hooks[i]);
 
-    if (i > 0) {
+    if (i > 0 && options.format !== "json") {
       console.log();
       console.log(chalk.gray("─".repeat(60)));
       console.log();
@@ -254,7 +255,7 @@ export async function handleViewCommand(
       const hookData = await fetchRegistryItem(hookName);
 
       if (options.format === "json") {
-        console.log(JSON.stringify(hookData, null, 2));
+        jsonResults.push(hookData);
         continue;
       }
 
@@ -343,7 +344,21 @@ export async function handleViewCommand(
       console.error(
         chalk.red(`Failed to fetch hook '${hookName}': ${error.message}`),
       );
+      process.exitCode = 1;
     }
+  }
+
+  if (options.format === "json") {
+    if (jsonResults.length > 0) {
+      console.log(
+        JSON.stringify(
+          jsonResults.length === 1 ? jsonResults[0] : jsonResults,
+          null,
+          2,
+        ),
+      );
+    }
+    return;
   }
 
   console.log();

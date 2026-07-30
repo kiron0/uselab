@@ -1,4 +1,4 @@
 declare module "@babel/preset-typescript" {
-  const presetTypeScript: unknown;
+  const presetTypeScript: import("@babel/core").PresetTarget;
   export default presetTypeScript;
 }

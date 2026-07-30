@@ -77,6 +77,72 @@ describe("installHook", () => {
       .join("\n");
   }
 
+  it("writes registry files with empty content", async () => {
+    const { installHook } = await import("../src/core/install");
+    const hookDefinitionPath = path.join(tempDir, "fixture.json");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+    });
+    await fs.writeJson(hookDefinitionPath, {
+      name: "use-empty",
+      type: "registry:hook",
+      files: [
+        {
+          path: "registry/use-empty.js",
+          type: "registry:hook",
+          content: "",
+        },
+      ],
+    });
+
+    await installHook({
+      hook: "./fixture.json",
+      cwd: tempDir,
+      yes: true,
+    });
+
+    await expect(
+      fs.readFile(path.join(tempDir, "hooks/use-empty.js"), "utf8"),
+    ).resolves.toBe("");
+  });
+
+  it("rejects target directories symlinked outside the hooks directory", async () => {
+    const { installHook } = await import("../src/core/install");
+    const outsideDir = path.join(tempDir, "outside");
+
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      name: "fixture-project",
+    });
+    await fs.ensureDir(path.join(tempDir, "hooks"));
+    await fs.ensureDir(outsideDir);
+    await fs.symlink(outsideDir, path.join(tempDir, "hooks/linked"));
+    await fs.writeJson(path.join(tempDir, "fixture.json"), {
+      name: "use-escape",
+      type: "registry:hook",
+      files: [
+        {
+          path: "registry/use-escape.js",
+          target: "hooks/linked/use-escape.js",
+          type: "registry:hook",
+          content: "export const escaped = true;\n",
+        },
+      ],
+    });
+
+    await expect(
+      installHook({
+        hook: "./fixture.json",
+        cwd: tempDir,
+        yes: true,
+      }),
+    ).rejects.toThrow("process.exit:1");
+
+    await expect(
+      fs.pathExists(path.join(outsideDir, "use-escape.js")),
+    ).resolves.toBe(false);
+  });
+
   it("restores overwritten files when installation fails after writing", async () => {
     const { installHook } = await import("../src/core/install");
     const nestedHooksDir = path.join(tempDir, "src/hooks/nested");
@@ -348,31 +414,34 @@ describe("installHook", () => {
       ],
     });
 
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        name: "use-shared",
-        type: "registry:hook",
-        files: [
-          {
-            type: "registry:hook",
-            variants: {
-              ts: {
-                path: "registry/use-shared.ts",
-                target: "hooks/use-shared.ts",
-                content: "export const shared = 1 as const;\n",
-              },
-              js: {
-                path: "registry/use-shared.js",
-                target: "hooks/use-shared.js",
-                content: "export const shared = 1;\n",
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          name: "use-shared",
+          type: "registry:hook",
+          files: [
+            {
+              type: "registry:hook",
+              variants: {
+                ts: {
+                  path: "registry/use-shared.ts",
+                  target: "hooks/use-shared.ts",
+                  content: "export const shared = 1 as const;\n",
+                },
+                js: {
+                  path: "registry/use-shared.js",
+                  target: "hooks/use-shared.js",
+                  content: "export const shared = 1;\n",
+                },
               },
             },
-          },
-        ],
+          ],
+        }),
       }),
-    }));
+    );
 
     await installHook({
       hook: "./fixtures/use-counter.json",

@@ -19,8 +19,6 @@ function transpile(content: string, filePath: string): string {
       [
         presetTypeScript,
         {
-          allExtensions: true,
-          isTSX: filePath.endsWith(".tsx"),
           onlyRemoveTypeImports: true,
         },
       ],
@@ -56,7 +54,8 @@ describe("buildRegistry", () => {
 
     const registryPath = path.join(tempDir, "registry.json");
     const sourceFilePath = path.join(tempDir, "src/hooks/use-counter.ts");
-    const sourceContent = "export function useCounter(): number { return 1; }\n";
+    const sourceContent =
+      "export function useCounter(): number { return 1; }\n";
 
     await fs.ensureDir(path.dirname(sourceFilePath));
     await fs.writeFile(sourceFilePath, sourceContent, "utf8");
@@ -123,7 +122,8 @@ describe("buildRegistry", () => {
 
     const registryPath = path.join(tempDir, "registry.json");
     const tsSourceFilePath = path.join(tempDir, "src/hooks/use-counter.ts");
-    const sourceContent = "export function useCounter(): number { return 1; }\n";
+    const sourceContent =
+      "export function useCounter(): number { return 1; }\n";
 
     await fs.ensureDir(path.dirname(tsSourceFilePath));
     await fs.writeFile(tsSourceFilePath, sourceContent, "utf8");
@@ -285,8 +285,99 @@ describe("buildRegistry", () => {
     expect(jsContent).toContain("React.useEffect(() => {");
     expect(jsContent).toContain("return { ready }");
     expect(jsContent).toContain("\n\nexport function useSocket");
-    expect(jsContent).not.toContain('import * as React from "react";');
-    expect(jsContent).not.toContain("return { ready };");
+    expect(jsContent).toContain('import * as React from "react";');
+    expect(jsContent).toContain("return { ready };");
+  });
+
+  it("rejects registry item names that could escape the output directory", async () => {
+    await fs.writeJson(path.join(tempDir, "registry.json"), {
+      name: "local-registry",
+      homepage: "https://example.com",
+      items: [
+        {
+          name: "../../outside",
+          type: "registry:hook",
+          files: [],
+        },
+      ],
+    });
+
+    await expect(
+      buildRegistry({
+        registry: "registry.json",
+        output: "dist",
+        cwd: tempDir,
+      }),
+    ).rejects.toThrow("Invalid registry item name");
+
+    await expect(
+      fs.pathExists(path.resolve(tempDir, "../../outside.json")),
+    ).resolves.toBe(false);
+  });
+
+  it("rejects source files outside the build working directory", async () => {
+    await fs.writeJson(path.join(tempDir, "registry.json"), {
+      name: "local-registry",
+      homepage: "https://example.com",
+      items: [
+        {
+          name: "use-outside",
+          type: "registry:hook",
+          files: [
+            {
+              path: "../secret.ts",
+              type: "registry:hook",
+            },
+          ],
+        },
+      ],
+    });
+
+    await expect(
+      buildRegistry({
+        registry: "registry.json",
+        output: "dist",
+        cwd: tempDir,
+      }),
+    ).rejects.toThrow("Invalid source path");
+  });
+
+  it("rejects source symlinks that resolve outside the build directory", async () => {
+    const outsidePath = path.join(
+      path.dirname(tempDir),
+      `${path.basename(tempDir)}-outside.ts`,
+    );
+
+    await fs.writeFile(outsidePath, "export const secret = true;\n", "utf8");
+    await fs.symlink(outsidePath, path.join(tempDir, "linked.ts"));
+    await fs.writeJson(path.join(tempDir, "registry.json"), {
+      name: "local-registry",
+      homepage: "https://example.com",
+      items: [
+        {
+          name: "use-linked",
+          type: "registry:hook",
+          files: [
+            {
+              path: "linked.ts",
+              type: "registry:hook",
+            },
+          ],
+        },
+      ],
+    });
+
+    try {
+      await expect(
+        buildRegistry({
+          registry: "registry.json",
+          output: "dist",
+          cwd: tempDir,
+        }),
+      ).rejects.toThrow("Symlink resolves outside");
+    } finally {
+      await fs.remove(outsidePath);
+    }
   });
 
   it("throws when the registry file does not exist", async () => {

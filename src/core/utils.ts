@@ -19,7 +19,7 @@ const registryIndexCacheState: {
 } = { data: null, promise: null };
 
 const packageManagerCache = new Map<string, string>();
-const PROJECT_SOURCE_DIRS = ["src", "app", "pages", "components", "hooks", "lib"];
+const NETWORK_TIMEOUT = 30_000;
 const IGNORE_SCAN_DIRS = new Set([
   ".git",
   ".next",
@@ -190,8 +190,31 @@ export function getImportPathFromProjectRoot(
     : `./${normalizedPath}`;
 }
 
+async function fetchWithTimeout(url: string): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), NETWORK_TIMEOUT);
+
+  try {
+    return await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": `${CLI_CONFIG.name}/${CLI_CONFIG.version}`,
+        Accept: "application/json",
+      },
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(`Request timeout after ${NETWORK_TIMEOUT}ms`);
+    }
+
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 async function fetchJson(url: string): Promise<Response> {
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url);
 
   if (!response.ok) {
     throw new Error(`Failed to fetch: HTTP ${response.status}`);
@@ -222,7 +245,7 @@ export function detectHookSource(hook: string): "url" | "local" | "registry" {
 
 export async function fetchHookFromUrl(url: string): Promise<any> {
   try {
-    const response = await fetch(url);
+    const response = await fetchWithTimeout(url);
 
     if (!response.ok) {
       throw new Error(`Failed to fetch hook from URL: HTTP ${response.status}`);
@@ -294,10 +317,7 @@ export async function fetchRegistryIndex(): Promise<any> {
   return registryIndexCacheState.promise;
 }
 
-async function hasAnyFile(
-  cwd: string,
-  fileNames: string[],
-): Promise<boolean> {
+async function hasAnyFile(cwd: string, fileNames: string[]): Promise<boolean> {
   for (const fileName of fileNames) {
     if (await fs.pathExists(path.join(cwd, fileName))) {
       return true;
@@ -310,8 +330,7 @@ async function hasAnyFile(
 async function detectSourceLanguage(
   cwd: string,
 ): Promise<RegistryFileLanguage | null> {
-  const rootsToScan = [cwd, ...PROJECT_SOURCE_DIRS.map((dir) => path.join(cwd, dir))];
-  const pending = rootsToScan.filter((root, index) => rootsToScan.indexOf(root) === index);
+  const pending = [cwd];
   let foundJavaScript = false;
 
   while (pending.length > 0) {
@@ -442,9 +461,7 @@ export async function resolveInstallLanguage(
   return detectProjectLanguage(cwd);
 }
 
-export function hasLanguageVariants(
-  file: RegistryItemFile,
-): file is Extract<
+export function hasLanguageVariants(file: RegistryItemFile): file is Extract<
   RegistryItemFile,
   {
     variants: {
@@ -664,6 +681,19 @@ export async function installDependencies(
   }
 
   const manager = packageManager || (await getPackageManager(cwd));
+  const packageSpecs = [...dependencies, ...devDependencies];
+
+  for (const packageSpec of packageSpecs) {
+    if (
+      packageSpec.startsWith("-") ||
+      packageSpec.includes("\0") ||
+      /[\r\n]/.test(packageSpec)
+    ) {
+      throw new Error(
+        `Invalid package specifier: ${JSON.stringify(packageSpec)}`,
+      );
+    }
+  }
 
   if (dependencies.length > 0) {
     await runCommand(manager, ["add", ...dependencies], cwd);
@@ -709,7 +739,7 @@ export async function runCommand(
     const child = spawn(command, args, {
       cwd,
       stdio: "inherit",
-      shell: true,
+      shell: false,
     });
 
     child.on("close", (code: number) => {

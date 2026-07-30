@@ -10,9 +10,10 @@ vi.mock("../src/core/install", () => ({
 }));
 
 vi.mock("../src/core/utils", async () => {
-  const actual = await vi.importActual<typeof import("../src/core/utils")>(
-    "../src/core/utils",
-  );
+  const actual =
+    await vi.importActual<typeof import("../src/core/utils")>(
+      "../src/core/utils",
+    );
 
   return {
     ...actual,
@@ -186,5 +187,33 @@ describe("cli commands", () => {
     expect(output).toContain(
       "export function useCounter(): number { return 1; }",
     );
+  });
+
+  it("emits valid JSON for multiple viewed hooks without decorative output", async () => {
+    const { handleViewCommand } = await import("../src/cli/commands");
+    const hooks = [
+      { name: "use-counter", type: "registry:hook", files: [] },
+      { name: "use-toggle", type: "registry:hook", files: [] },
+    ];
+
+    fetchRegistryItemMock
+      .mockResolvedValueOnce(hooks[0])
+      .mockResolvedValueOnce(hooks[1]);
+
+    await handleViewCommand(["use-counter", "use-toggle"], { format: "json" });
+
+    expect(consoleLogSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(consoleLogSpy.mock.calls[0][0]))).toEqual(hooks);
+  });
+
+  it("sets a non-zero exit code when viewing a hook fails", async () => {
+    const { handleViewCommand } = await import("../src/cli/commands");
+
+    fetchRegistryItemMock.mockRejectedValueOnce(new Error("network down"));
+
+    await handleViewCommand(["use-counter"], { format: "json" });
+
+    expect(process.exitCode).toBe(1);
+    expect(consoleErrorSpy).toHaveBeenCalled();
   });
 });
