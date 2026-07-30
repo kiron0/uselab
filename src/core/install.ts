@@ -768,7 +768,7 @@ export async function installHook(options: InstallOptions): Promise<void> {
           if (similarHooks.length > 0) {
             console.log(chalk.yellow("💡 Did you mean one of these?"));
             console.log();
-            similarHooks.forEach((hook: any, index: number) => {
+            similarHooks.forEach((hook: RegistryItem, index: number) => {
               const title = hook.title || hook.name;
               const description = hook.description || "";
               console.log(

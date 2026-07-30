@@ -2,10 +2,20 @@ import chalk from "chalk";
 import path from "path";
 
 import { CLI_CONFIG } from "../core/config";
-import { RegistryFileLanguage, RegistryItemFile } from "../core/types";
+import {
+  AddCommandOptions,
+  BuildCommandOptions,
+  InitCommandOptions,
+  ListCommandOptions,
+  RegistryFileLanguage,
+  RegistryItem,
+  RegistryItemFile,
+  SearchCommandOptions,
+  ViewCommandOptions,
+} from "../core/types";
 
 function resolveRequestedInstallLanguage(
-  options: any,
+  options: AddCommandOptions,
 ): RegistryFileLanguage | undefined {
   if (options.js && options.ts) {
     throw new Error("Cannot use --js and --ts together.");
@@ -69,7 +79,7 @@ function getMainPreviewFile(
 
 export async function handleAddCommand(
   hooks: string[],
-  options: any,
+  options: AddCommandOptions,
 ): Promise<void> {
   const { installHook } = await import("../core/install");
   const lang = resolveRequestedInstallLanguage(options);
@@ -158,9 +168,11 @@ export async function handleAddCommand(
   }
 }
 
-export async function handleInitCommand(options: any): Promise<void> {
+export async function handleInitCommand(
+  options: InitCommandOptions & { cwd?: string },
+): Promise<void> {
   const { getConfig, saveConfig, getHooksDir } = await import("../core/utils");
-  const cwd = options.cwd;
+  const cwd = options.cwd || process.cwd();
 
   const { fileExists } = await import("../core/utils");
   const packageJsonPath = path.join(cwd, "package.json");
@@ -211,7 +223,7 @@ export async function handleInitCommand(options: any): Promise<void> {
 
 export async function handleViewCommand(
   hooks: string[],
-  options: any,
+  options: ViewCommandOptions & { format?: string },
 ): Promise<void> {
   const { fetchRegistryItem, formatHookName } = await import("../core/utils");
   const jsonResults: unknown[] = [];
@@ -225,124 +237,105 @@ export async function handleViewCommand(
     console.log(chalk.gray("Examples:"));
     console.log(chalk.cyan(`  npx ${CLI_CONFIG.packageName} view use-counter`));
     console.log(chalk.cyan(`  npx ${CLI_CONFIG.packageName} view use-toggle`));
-    console.log(
-      chalk.cyan(`  npx ${CLI_CONFIG.packageName} view use-counter use-toggle`),
-    );
     console.log();
-    console.log(chalk.gray("See all available hooks:"));
+    console.log(chalk.gray("To see all available hooks run:"));
     console.log(chalk.cyan(`  npx ${CLI_CONFIG.packageName} list`));
-    console.log();
-    console.log(chalk.gray("Or visit the registry:"));
-    console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
-
-    console.log();
-    console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-    console.log(chalk.gray("Happy coding! 🚀"));
     console.log();
     return;
   }
 
-  for (let i = 0; i < hooks.length; i++) {
-    const hookName = formatHookName(hooks[i]);
-
-    if (i > 0 && options.format !== "json") {
-      console.log();
-      console.log(chalk.gray("─".repeat(60)));
-      console.log();
-    }
-
+  for (const rawHookName of hooks) {
+    const hookName = formatHookName(rawHookName);
     try {
       const hookData = await fetchRegistryItem(hookName);
+      jsonResults.push(hookData);
 
       if (options.format === "json") {
-        jsonResults.push(hookData);
         continue;
       }
 
-      console.log(chalk.blue(`📖 ${hookData.name || hookName}`));
-      if (hookData.title && hookData.title !== hookData.name) {
-        console.log(chalk.gray(`   ${hookData.title}`));
+      console.log();
+      console.log(
+        chalk.bold.cyan(`📦 ${hookData.title || hookData.name || hookName}`),
+      );
+      if (hookData.name && hookData.title && hookData.title !== hookData.name) {
+        console.log(chalk.gray(`   Name: ${hookData.name}`));
+      }
+      if (hookData.description) {
+        console.log(chalk.gray(`   ${hookData.description}`));
       }
       console.log();
 
-      if (hookData.description) {
-        console.log(chalk.bold("Description:"));
-        console.log(chalk.gray(`  ${hookData.description}`));
-        console.log();
-      }
-
       if (hookData.dependencies && hookData.dependencies.length > 0) {
-        console.log(chalk.bold("Dependencies:"));
-        hookData.dependencies.forEach((dep: string) => {
-          console.log(chalk.cyan(`  • ${dep}`));
-        });
-        console.log();
+        console.log(
+          chalk.yellow(`  Dependencies: ${hookData.dependencies.join(", ")}`),
+        );
       }
 
       if (hookData.devDependencies && hookData.devDependencies.length > 0) {
-        console.log(chalk.bold("Dev Dependencies:"));
-        hookData.devDependencies.forEach((dep: string) => {
-          console.log(chalk.cyan(`  • ${dep}`));
-        });
-        console.log();
+        console.log(
+          chalk.yellow(
+            `  Dev Dependencies: ${hookData.devDependencies.join(", ")}`,
+          ),
+        );
       }
 
       if (
         hookData.registryDependencies &&
         hookData.registryDependencies.length > 0
       ) {
-        console.log(chalk.bold("Registry Dependencies:"));
-        hookData.registryDependencies.forEach((dep: string) => {
-          console.log(chalk.yellow(`  • ${dep}`));
-        });
-        console.log();
+        console.log(
+          chalk.yellow(
+            `  Registry Dependencies: ${hookData.registryDependencies.join(", ")}`,
+          ),
+        );
       }
 
       if (hookData.files && hookData.files.length > 0) {
-        console.log(chalk.bold("Files:"));
-        hookData.files.forEach((file: RegistryItemFile) => {
-          formatViewFileLabel(file).forEach((label) => {
-            console.log(chalk.gray(`  • ${label}`));
+        console.log(chalk.gray("  Files:"));
+        hookData.files.forEach((file) => {
+          const labels = formatViewFileLabel(file);
+          labels.forEach((label) => {
+            console.log(chalk.gray(`    - ${label}`));
           });
         });
-        console.log();
-      }
 
-      if (hookData.files && hookData.files.length > 0) {
-        const mainFile = getMainPreviewFile(hookData.files);
-
-        if (mainFile && mainFile.content) {
+        const previewFile = getMainPreviewFile(hookData.files);
+        if (previewFile && previewFile.content) {
           const previewLabel =
-            mainFile.lang === "legacy"
-              ? mainFile.path
-              : `${mainFile.path} [${mainFile.lang}]`;
+            previewFile.lang === "legacy"
+              ? previewFile.path
+              : `${previewFile.path} [${previewFile.lang}]`;
 
-          console.log(chalk.bold(`Code Preview (${previewLabel}):`));
-          console.log(chalk.gray("─".repeat(60)));
-          console.log(
-            chalk.gray(mainFile.content.split("\n").slice(0, 50).join("\n")),
-          );
-          if (mainFile.content.split("\n").length > 50) {
+          console.log();
+          console.log(chalk.gray(`  Code Preview (${previewLabel}):`));
+          console.log(chalk.gray("  " + "─".repeat(50)));
+          const lines = previewFile.content.split("\n").slice(0, 20);
+          lines.forEach((line) => {
+            console.log(`  ${line}`);
+          });
+          if (previewFile.content.split("\n").length > 20) {
             console.log(
               chalk.gray(
-                `\n... (${mainFile.content.split("\n").length - 50} more lines)`,
+                `  ... (${previewFile.content.split("\n").length - 20} more lines)`,
               ),
             );
           }
-          console.log(chalk.gray("─".repeat(60)));
-          console.log();
+          console.log(chalk.gray("  " + "─".repeat(50)));
         }
       }
 
-      console.log(chalk.gray("Install with:"));
+      console.log();
+      console.log(chalk.gray("Install this hook with:"));
       console.log(
         chalk.cyan(
           `  npx ${CLI_CONFIG.packageName} add ${hookData.name || hookName}`,
         ),
       );
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
       console.error(
-        chalk.red(`Failed to fetch hook '${hookName}': ${error.message}`),
+        chalk.red(`Failed to fetch hook '${hookName}': ${message}`),
       );
       process.exitCode = 1;
     }
@@ -367,7 +360,15 @@ export async function handleViewCommand(
   console.log();
 }
 
-export async function handleListCommand(options: any): Promise<void> {
+export async function handleListCommand(
+  options: ListCommandOptions & {
+    query?: string;
+    skipLimit?: boolean;
+    offset?: string | number;
+    limit?: string | number;
+    format?: string;
+  },
+): Promise<void> {
   const { fetchRegistryIndex, findSimilarHooks } =
     await import("../core/utils");
 
@@ -389,7 +390,7 @@ export async function handleListCommand(options: any): Promise<void> {
 
   if (options.query) {
     const query = options.query.toLowerCase();
-    filteredHooks = allHooks.filter((hook: any) => {
+    filteredHooks = allHooks.filter((hook: RegistryItem) => {
       const name = (hook.name || "").toLowerCase();
       const title = (hook.title || "").toLowerCase();
       const description = (hook.description || "").toLowerCase();
@@ -406,16 +407,18 @@ export async function handleListCommand(options: any): Promise<void> {
     }
   }
 
-  filteredHooks.sort((a: any, b: any) => a.name.localeCompare(b.name));
+  filteredHooks.sort((a: RegistryItem, b: RegistryItem) =>
+    a.name.localeCompare(b.name),
+  );
 
   const totalResults = filteredHooks.length;
-  let paginatedHooks: any[];
+  let paginatedHooks: RegistryItem[];
 
   if (options.skipLimit) {
     paginatedHooks = filteredHooks;
   } else {
-    const limit = parseInt(options.limit, 10) || 100;
-    const offset = parseInt(options.offset, 10) || 0;
+    const limit = parseInt(String(options.limit ?? 100), 10) || 100;
+    const offset = parseInt(String(options.offset ?? 0), 10) || 0;
     paginatedHooks = filteredHooks.slice(offset, offset + limit);
   }
 
@@ -431,7 +434,7 @@ export async function handleListCommand(options: any): Promise<void> {
   }
 
   if (options.format === "json") {
-    const simplifiedHooks = paginatedHooks.map((hook: any) => ({
+    const simplifiedHooks = paginatedHooks.map((hook: RegistryItem) => ({
       name: hook.name,
       title: hook.title,
       description: hook.description,
@@ -446,8 +449,8 @@ export async function handleListCommand(options: any): Promise<void> {
     ),
   );
   if (!options.skipLimit) {
-    const limit = parseInt(options.limit, 10) || 100;
-    const offset = parseInt(options.offset, 10) || 0;
+    const limit = parseInt(String(options.limit ?? 100), 10) || 100;
+    const offset = parseInt(String(options.offset ?? 0), 10) || 0;
     if (totalResults > limit) {
       console.log(
         chalk.gray(
@@ -458,7 +461,7 @@ export async function handleListCommand(options: any): Promise<void> {
   }
   console.log();
 
-  paginatedHooks.forEach((hook: any) => {
+  paginatedHooks.forEach((hook: RegistryItem) => {
     const title = hook.title || hook.name;
     const description = hook.description || "No description available";
 
@@ -471,8 +474,8 @@ export async function handleListCommand(options: any): Promise<void> {
   });
 
   if (!options.skipLimit) {
-    const limit = parseInt(options.limit, 10) || 100;
-    const offset = parseInt(options.offset, 10) || 0;
+    const limit = parseInt(String(options.limit ?? 100), 10) || 100;
+    const offset = parseInt(String(options.offset ?? 0), 10) || 0;
     if (totalResults > offset + limit) {
       console.log(
         chalk.gray("More results available. Use --offset to see more:"),
@@ -498,7 +501,14 @@ export async function handleListCommand(options: any): Promise<void> {
   console.log();
 }
 
-export async function handleSearchCommand(options: any): Promise<void> {
+export async function handleSearchCommand(
+  options: SearchCommandOptions & {
+    query?: string;
+    skipLimit?: boolean;
+    offset?: string | number;
+    limit?: string | number;
+  },
+): Promise<void> {
   const { fetchRegistryIndex, findSimilarHooks } =
     await import("../core/utils");
 
@@ -520,7 +530,7 @@ export async function handleSearchCommand(options: any): Promise<void> {
 
   if (options.query) {
     const query = options.query.toLowerCase();
-    filteredHooks = allHooks.filter((hook: any) => {
+    filteredHooks = allHooks.filter((hook: RegistryItem) => {
       const name = (hook.name || "").toLowerCase();
       const title = (hook.title || "").toLowerCase();
       const description = (hook.description || "").toLowerCase();
@@ -537,16 +547,18 @@ export async function handleSearchCommand(options: any): Promise<void> {
     }
   }
 
-  filteredHooks.sort((a: any, b: any) => a.name.localeCompare(b.name));
+  filteredHooks.sort((a: RegistryItem, b: RegistryItem) =>
+    a.name.localeCompare(b.name),
+  );
 
   const totalResults = filteredHooks.length;
-  let paginatedHooks: any[];
+  let paginatedHooks: RegistryItem[];
 
   if (options.skipLimit) {
     paginatedHooks = filteredHooks;
   } else {
-    const limit = parseInt(options.limit, 10) || 100;
-    const offset = parseInt(options.offset, 10) || 0;
+    const limit = parseInt(String(options.limit ?? 100), 10) || 100;
+    const offset = parseInt(String(options.offset ?? 0), 10) || 0;
     paginatedHooks = filteredHooks.slice(offset, offset + limit);
   }
 
@@ -567,8 +579,8 @@ export async function handleSearchCommand(options: any): Promise<void> {
     ),
   );
   if (!options.skipLimit) {
-    const limit = parseInt(options.limit, 10) || 100;
-    const offset = parseInt(options.offset, 10) || 0;
+    const limit = parseInt(String(options.limit ?? 100), 10) || 100;
+    const offset = parseInt(String(options.offset ?? 0), 10) || 0;
     if (totalResults > limit) {
       console.log(
         chalk.gray(
@@ -579,7 +591,7 @@ export async function handleSearchCommand(options: any): Promise<void> {
   }
   console.log();
 
-  paginatedHooks.forEach((hook: any) => {
+  paginatedHooks.forEach((hook: RegistryItem) => {
     const title = hook.title || hook.name;
     const description = hook.description || "No description available";
 
@@ -592,8 +604,8 @@ export async function handleSearchCommand(options: any): Promise<void> {
   });
 
   if (!options.skipLimit) {
-    const limit = parseInt(options.limit, 10) || 100;
-    const offset = parseInt(options.offset, 10) || 0;
+    const limit = parseInt(String(options.limit ?? 100), 10) || 100;
+    const offset = parseInt(String(options.offset ?? 0), 10) || 0;
     if (totalResults > offset + limit) {
       console.log(
         chalk.gray("More results available. Use --offset to see more:"),
@@ -619,12 +631,14 @@ export async function handleSearchCommand(options: any): Promise<void> {
   console.log();
 }
 
-export async function handleBuildCommand(options: any): Promise<void> {
+export async function handleBuildCommand(
+  options: BuildCommandOptions,
+): Promise<void> {
   const { buildRegistry } = await import("../core/build");
 
   await buildRegistry({
-    registry: options.registry,
-    output: options.output,
+    registry: options.registry || "",
+    output: options.output || "",
     cwd: options.cwd,
   });
 

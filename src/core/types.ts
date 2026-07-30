@@ -72,3 +72,48 @@ export interface InstallOptions {
   path?: string;
   lang?: RegistryFileLanguage;
 }
+
+export interface AddCommandOptions {
+  cwd?: string;
+  yes?: boolean;
+  overwrite?: boolean;
+  path?: string;
+  js?: boolean;
+  ts?: boolean;
+}
+
+export interface InitCommandOptions {
+  cwd?: string;
+  yes?: boolean;
+  path?: string;
+}
+
+export interface ListCommandOptions {
+  cwd?: string;
+  json?: boolean;
+  all?: boolean;
+  type?: string;
+  limit?: string | number;
+  page?: string | number;
+}
+
+export interface SearchCommandOptions {
+  cwd?: string;
+  json?: boolean;
+  type?: string;
+  limit?: string | number;
+  page?: string | number;
+}
+
+export interface ViewCommandOptions {
+  cwd?: string;
+  json?: boolean;
+  js?: boolean;
+  ts?: boolean;
+}
+
+export interface BuildCommandOptions {
+  cwd?: string;
+  registry?: string;
+  output?: string;
+}

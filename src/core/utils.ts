@@ -8,14 +8,16 @@ import { CLI_CONFIG } from "./config";
 import {
   Config,
   InstallOptions,
+  Registry,
   RegistryFileLanguage,
+  RegistryItem,
   RegistryItemFile,
   RegistryItemFileVariant,
 } from "./types";
 
 const registryIndexCacheState: {
-  data: any | null;
-  promise: Promise<any> | null;
+  data: Registry | null;
+  promise: Promise<Registry> | null;
 } = { data: null, promise: null };
 
 const packageManagerCache = new Map<string, string>();
@@ -243,7 +245,7 @@ export function detectHookSource(hook: string): "url" | "local" | "registry" {
   return "registry";
 }
 
-export async function fetchHookFromUrl(url: string): Promise<any> {
+export async function fetchHookFromUrl(url: string): Promise<RegistryItem> {
   try {
     const response = await fetchWithTimeout(url);
 
@@ -251,16 +253,17 @@ export async function fetchHookFromUrl(url: string): Promise<any> {
       throw new Error(`Failed to fetch hook from URL: HTTP ${response.status}`);
     }
 
-    return await response.json();
-  } catch (error: any) {
-    throw new Error(`Failed to fetch hook from URL: ${error.message}`);
+    return (await response.json()) as RegistryItem;
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to fetch hook from URL: ${message}`);
   }
 }
 
 export async function readHookFromLocalPath(
   filePath: string,
   cwd: string = process.cwd(),
-): Promise<any> {
+): Promise<RegistryItem> {
   try {
     const resolvedPath = path.resolve(cwd, expandHomePath(filePath));
 
@@ -269,27 +272,31 @@ export async function readHookFromLocalPath(
     }
 
     const content = await readFile(resolvedPath);
-    return JSON.parse(content);
-  } catch (error: any) {
+    return JSON.parse(content) as RegistryItem;
+  } catch (error: unknown) {
     if (error instanceof SyntaxError) {
       throw new Error(`Invalid JSON in hook file: ${error.message}`);
     }
-    throw new Error(`Failed to read hook from local path: ${error.message}`);
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read hook from local path: ${message}`);
   }
 }
 
-export async function fetchRegistryItem(hookName: string): Promise<any> {
+export async function fetchRegistryItem(
+  hookName: string,
+): Promise<RegistryItem> {
   try {
     const url = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
     const response = await fetchJson(url);
 
-    return await response.json();
-  } catch (error: any) {
-    throw new Error(`Failed to fetch hook '${hookName}': ${error.message}`);
+    return (await response.json()) as RegistryItem;
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to fetch hook '${hookName}': ${message}`);
   }
 }
 
-export async function fetchRegistryIndex(): Promise<any> {
+export async function fetchRegistryIndex(): Promise<Registry> {
   if (registryIndexCacheState.data) {
     return registryIndexCacheState.data;
   }
@@ -303,12 +310,13 @@ export async function fetchRegistryIndex(): Promise<any> {
       const url = `${CLI_CONFIG.registryUrl}/k/index.json`;
       const response = await fetchJson(url);
 
-      const json = await response.json();
+      const json = (await response.json()) as Registry;
       registryIndexCacheState.data = json;
       return json;
-    } catch (error: any) {
+    } catch (error: unknown) {
       registryIndexCacheState.data = null;
-      throw new Error(`Failed to fetch registry index: ${error.message}`);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to fetch registry index: ${message}`);
     } finally {
       registryIndexCacheState.promise = null;
     }
@@ -563,14 +571,14 @@ function isSubstringMatch(searchTerm: string, hookName: string): boolean {
 
 export function findSimilarHooks(
   searchTerm: string,
-  allHooks: any[],
+  allHooks: RegistryItem[],
   maxResults: number = 5,
-): any[] {
+): RegistryItem[] {
   const normalizedSearch = searchTerm.toLowerCase();
   const searchWithoutPrefix = normalizedSearch.startsWith("use-")
     ? normalizedSearch.substring(4)
     : normalizedSearch;
-  const results: Array<{ hook: any; score: number }> = [];
+  const results: Array<{ hook: RegistryItem; score: number }> = [];
 
   for (const hook of allHooks) {
     const hookName = (hook.name || "").toLowerCase();

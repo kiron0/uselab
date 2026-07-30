@@ -84,7 +84,7 @@ Notes:
   - Use --ts or --js to override
 `,
     )
-    .action(async (hooks: string[], options: any) => {
+    .action(async (hooks: string[], options: Record<string, unknown>) => {
       try {
         const { handleAddCommand } = await import("./commands");
         await handleAddCommand(hooks, options);
@@ -113,7 +113,7 @@ Examples:
 Creates or updates ${CLI_CONFIG.name}.json for the current project.
 `,
     )
-    .action(async (options: any) => {
+    .action(async (options: Record<string, unknown>) => {
       try {
         const { handleInitCommand } = await import("./commands");
         await handleInitCommand(options);
@@ -142,7 +142,7 @@ Examples:
   ${CLI_CONFIG.name} view use-network-status --format json
 `,
     )
-    .action(async (hooks: string[], options: any) => {
+    .action(async (hooks: string[], options: Record<string, unknown>) => {
       try {
         const { handleViewCommand } = await import("./commands");
         await handleViewCommand(hooks, options);
@@ -179,7 +179,7 @@ Examples:
   ${CLI_CONFIG.name} list --format json
 `,
     )
-    .action(async (options: any) => {
+    .action(async (options: Record<string, unknown>) => {
       try {
         const { handleListCommand } = await import("./commands");
         await handleListCommand(options);
@@ -215,27 +215,29 @@ Examples:
   ${CLI_CONFIG.name} search -q "state management"
 `,
     )
-    .action(async (query: string | undefined, options: any) => {
-      try {
-        const { handleSearchCommand } = await import("./commands");
-        await handleSearchCommand({
-          ...options,
-          query: options.query || query,
-        });
-      } catch (error) {
-        console.error(chalk.red(`Error: ${error}`));
-        console.log(
-          chalk.gray("Visit the registry to see all available hooks:"),
-        );
-        console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
+    .action(
+      async (query: string | undefined, options: Record<string, unknown>) => {
+        try {
+          const { handleSearchCommand } = await import("./commands");
+          await handleSearchCommand({
+            ...options,
+            query: (options.query as string | undefined) || query,
+          });
+        } catch (error) {
+          console.error(chalk.red(`Error: ${error}`));
+          console.log(
+            chalk.gray("Visit the registry to see all available hooks:"),
+          );
+          console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
 
-        console.log();
-        console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-        console.log(chalk.gray("Happy coding! 🚀"));
-        console.log();
-        process.exit(1);
-      }
-    });
+          console.log();
+          console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
+          console.log(chalk.gray("Happy coding! 🚀"));
+          console.log();
+          process.exit(1);
+        }
+      },
+    );
 
   program
     .command("build")
@@ -253,7 +255,7 @@ Examples:
 Reads a registry file and writes built hook JSON files to the output directory.
 `,
     )
-    .action(async (options: any) => {
+    .action(async (options: Record<string, unknown>) => {
       try {
         const { handleBuildCommand } = await import("./commands");
         await handleBuildCommand(options);
@@ -291,15 +293,19 @@ export async function runCLI(argv: string[] = process.argv): Promise<void> {
 
   try {
     await program.parseAsync(argv);
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (
-      error.code === "commander.help" ||
-      error.code === "commander.helpDisplayed" ||
-      error.code === "commander.version"
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      ((error as { code: string }).code === "commander.help" ||
+        (error as { code: string }).code === "commander.helpDisplayed" ||
+        (error as { code: string }).code === "commander.version")
     ) {
       process.exit(0);
     }
-    console.error(chalk.red(`Error: ${error.message}`));
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(chalk.red(`Error: ${message}`));
 
     console.log();
     console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
