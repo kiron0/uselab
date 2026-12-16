@@ -218,6 +218,11 @@ async function applyPlan(
     (change) => change.backup.original !== undefined,
   );
   const specs = [...plan.dependencies, ...plan.devDependencies];
+  if (specs.length && process.env.USELAB_OFFLINE === "1") {
+    throw new Error(
+      "Cannot install package dependencies offline: " + specs.join(", "),
+    );
+  }
   if (existing.length && !options.overwrite) {
     console.log(chalk.yellow("Existing files would be overwritten:"));
     for (const { backup } of existing)

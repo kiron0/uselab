@@ -40,7 +40,6 @@ export function validateSourceName(name: string, label: string) {
   }
 }
 
-// Check every component, including dangling links and the destination itself.
 export async function inspectPath(
   root: string,
   target: string,
@@ -85,8 +84,6 @@ export async function readJson(file: string): Promise<unknown> {
   }
 }
 
-// A same-directory rename replaces the entry without truncating a linked file.
-// For new files link() fails if another writer created the destination first.
 export async function writeAtomic(
   root: string,
   file: string,

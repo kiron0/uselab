@@ -108,6 +108,30 @@ Use `--yes` to approve package installation without prompting. **Replacing chang
 - You can override that choice with `--ts` or `--js`.
 - Existing projects stay simple: initialize once, then add hooks as needed.
 
+## Registry and offline use
+
+Each online command that needs the registry checks [UseKit's current manifest](https://usekit.kiron.dev/registry/v1/manifest.json) once. It uses the same release for the index, selected hooks and their registry dependencies. Newly deployed hooks appear on the next command without a CLI update.
+
+The CLI checks each file against its SHA-256 hash, including cached files. If a download fails or the hash differs, the CLI requests the same file from the exact [UseKit GitHub](https://github.com/kiron0/usekit) commit recorded in the manifest. If the website is unavailable, it uses the last cached manifest. With an empty cache, it resolves the UseKit `main` branch once and fetches checksums and files from that specific commit.
+
+The CLI trusts UseKit and its GitHub repository over HTTPS. Checksums detect corrupt or mismatched files. They cannot protect against a compromised source that also replaces the checksums.
+
+The CLI stores verified public downloads in `$XDG_CACHE_HOME/uselab/v1` or `~/.cache/uselab/v1`. Unchanged files are reused across releases. Use `USELAB_NO_CACHE=1` to bypass the disk cache.
+
+With the CLI already installed, warm the cache before going offline.
+
+```bash
+uselab list --skip-limit
+uselab view use-battery
+USELAB_OFFLINE=1 uselab add use-battery
+```
+
+Offline mode requires all selected hooks and registry dependencies to be cached. It refuses direct URLs and package-manager installs. Local hook JSON and explicit URLs are outside the managed registry and never enter its cache.
+
+### Adding a hook to UseKit
+
+Register the hook in `registry/hooks.ts` in the UseKit repository. Run `bun run build:registry` there and commit the generated `public/k` downloads and `public/registry/v1/checksums.json` alongside the hook. Deploy UseKit as usual. Its build generates the live manifest automatically.
+
 ## Configuration
 
 Running `init` creates a `uselab.json` file in your project root:

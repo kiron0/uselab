@@ -109,7 +109,7 @@ export async function handleAddCommand(
     console.log(chalk.cyan(`  npx ${CLI_CONFIG.packageName} list`));
     console.log();
     console.log(chalk.gray("Or visit the registry:"));
-    console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
+    console.log(chalk.cyan(`${CLI_CONFIG.websiteUrl}/docs/hooks`));
 
     console.log();
     console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));

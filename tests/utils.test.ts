@@ -356,24 +356,6 @@ export const useCounter = () => 1;
     await expect(hasNextDependency(tempDir)).resolves.toBe(true);
   });
 
-  it("caches the registry index after the first fetch", async () => {
-    vi.resetModules();
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(Response.json({ items: [{ name: "use-counter" }] }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { fetchRegistryIndex } = await import("../src/core/utils");
-
-    await expect(fetchRegistryIndex()).resolves.toEqual({
-      items: [{ name: "use-counter" }],
-    });
-    await expect(fetchRegistryIndex()).resolves.toEqual({
-      items: [{ name: "use-counter" }],
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
   it("only removes a leading directive and preserves template text", () => {
     const text = "export const x = `\n'use client';\n`;\n";
     expect(removeUseClientDirective(text)).toBe(text);

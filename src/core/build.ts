@@ -33,7 +33,6 @@ async function readSource(cwd: string, source: string) {
   return readText(file);
 }
 
-// Babel's extension rewrite maps TSX to JS. This registry emits JSX.
 const rewriteImports: PluginObject = {
   visitor: {
     StringLiteral({ node, key, parentPath }) {
@@ -77,7 +76,6 @@ function transpileTypeScriptToJavaScript(
       ],
     });
   } catch (error) {
-    // Babel syntax errors contain a code frame that can expose source in CI logs.
     const loc = (error as { loc?: { line: number; column: number } })?.loc;
     const position = loc
       ? " at line " + loc.line + ", column " + (loc.column + 1)
@@ -90,7 +88,6 @@ function transpileTypeScriptToJavaScript(
     throw new Error(`Failed to transpile TypeScript file: ${filePath}`);
   }
 
-  // Reformatting whitespace with a regex also changes multiline template values.
   return transformed.code.trimEnd() + "\n";
 }
 

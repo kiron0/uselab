@@ -1,3 +1,11 @@
+import {
+  type Release,
+  sha256,
+  parseManifest,
+  parseGithubRef,
+  parseGithubRelease,
+} from "./manifest";
+import { RegistryCache } from "./registry-cache";
 import { CLI_CONFIG } from "./config";
 import { MAX_JSON_BYTES } from "./files";
 import {
@@ -16,9 +24,11 @@ export class RegistryError extends Error {
   }
 }
 
-const timeoutMs = 30_000;
-
-async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
+async function fetchBytes(
+  url: string,
+  signal?: AbortSignal,
+  timeoutMs = 30_000,
+) {
   const timeout = AbortSignal.timeout(timeoutMs);
   try {
     const response = await fetch(url, {
@@ -42,7 +52,6 @@ async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
       throw new RegistryError("Registry response exceeds 4 MiB");
     }
 
-    // Count decoded bytes as well, including chunked or compressed responses.
     const chunks: Uint8Array[] = [];
     let size = 0;
     for await (const chunk of response.body) {
@@ -51,20 +60,24 @@ async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
         throw new RegistryError("Registry response exceeds 4 MiB");
       chunks.push(chunk);
     }
-    try {
-      return JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
-      );
-    } catch {
-      throw new RegistryError("Invalid JSON in registry response");
-    }
+    return Buffer.concat(chunks, size);
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof RegistryError) throw error;
     if (timeout.aborted)
-      throw new RegistryError("Registry request timed out after 30 seconds");
-    // Native URL and parser errors can contain signed URLs or response data.
+      throw new RegistryError(
+        "Registry request timed out after " + timeoutMs / 1000 + " seconds",
+        0,
+      );
     throw new RegistryError("Registry network request failed", 0);
+  }
+}
+
+function decode(bytes: Buffer): unknown {
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new RegistryError("Invalid JSON in registry response");
   }
 }
 
@@ -75,6 +88,8 @@ export function parseHook(data: unknown): RegistryItem {
 }
 
 export async function fetchHookFromUrl(url: string, signal?: AbortSignal) {
+  if (process.env.USELAB_OFFLINE === "1")
+    throw new RegistryError("Direct hook URLs are unavailable offline");
   const source = URL.parse(url);
   if (
     !source ||
@@ -86,34 +101,173 @@ export async function fetchHookFromUrl(url: string, signal?: AbortSignal) {
       "Hook URLs must use HTTPS and must not include credentials",
     );
   }
-  return parseHook(await fetchJson(source.href, signal));
+  return parseHook(decode(await fetchBytes(source.href, signal)));
 }
 
-export async function fetchRegistryItem(name: string, signal?: AbortSignal) {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 128)
-    throw new RegistryError("Invalid hook name");
-  const item = parseHook(
-    await fetchJson(
-      CLI_CONFIG.registryUrl + "/k/hooks/" + name + ".json",
-      signal,
-    ),
+interface RegistryOptions {
+  cache?: RegistryCache;
+  offline?: boolean;
+}
+
+async function githubRelease() {
+  const commit = parseGithubRef(
+    decode(await fetchBytes(CLI_CONFIG.githubRef, undefined, 4000)),
   );
-  if (item.name !== name)
-    throw new RegistryError("Registry returned a different hook name");
-  return item;
+  const url =
+    CLI_CONFIG.githubUrl + "/" + commit + "/public/registry/v1/checksums.json";
+  const checksums = decode(await fetchBytes(url, undefined, 4000));
+  if (!checksums || typeof checksums !== "object" || Array.isArray(checksums))
+    throw new RegistryError("Invalid GitHub registry checksums");
+  return parseGithubRelease({ ...checksums, commit });
 }
 
-let index: Promise<{ items: HookSummary[] }> | undefined;
-export function fetchRegistryIndex() {
-  index ??= fetchJson(CLI_CONFIG.registryUrl + "/k/index.json")
-    .then((data) => {
-      const result = registryIndexSchema.safeParse(data);
-      if (!result.success) throw new RegistryError("Invalid registry index");
-      return result.data;
-    })
-    .catch((error) => {
+export function createRegistryClient({
+  cache = new RegistryCache(),
+  offline = process.env.USELAB_OFFLINE === "1",
+}: RegistryOptions = {}) {
+  let snapshot: Promise<Release> | undefined;
+  let index: Promise<{ items: HookSummary[] }> | undefined;
+
+  async function selectSnapshot(): Promise<Release> {
+    let previous: Release | undefined;
+    const cached = await cache.read("manifest");
+    if (cached) {
+      try {
+        const { manifest } = JSON.parse(cached.toString("utf8"));
+        previous = Object.hasOwn(manifest, "issuedAt")
+          ? parseManifest(manifest)
+          : parseGithubRelease(manifest);
+      } catch {}
+    }
+    if (offline) {
+      if (previous) return previous;
+      throw new RegistryError("No cached registry manifest available offline");
+    }
+    let latest: Release;
+    try {
+      const bytes = await fetchBytes(
+        CLI_CONFIG.registryUrl + "/manifest.json",
+        undefined,
+        4000,
+      );
+      const published = parseManifest(decode(bytes));
+      if (previous?.issuedAt && published.issuedAt < previous.issuedAt)
+        throw new RegistryError("Registry manifest rollback refused");
+      latest = published;
+    } catch (error) {
+      if (!(error instanceof RegistryError) || error.status === undefined)
+        throw error;
+      if (previous) return previous;
+      try {
+        latest = await githubRelease();
+      } catch (fallbackError) {
+        if (
+          fallbackError instanceof RegistryError &&
+          fallbackError.status === 404
+        )
+          throw new RegistryError(
+            "UseKit and GitHub registry manifests are unavailable",
+          );
+        throw fallbackError;
+      }
+    }
+    const bytes = Buffer.from(JSON.stringify({ manifest: latest }));
+    if (!cached?.equals(bytes)) await cache.write("manifest", bytes);
+    return latest;
+  }
+
+  function current() {
+    snapshot ??= selectSnapshot().catch((error) => {
+      snapshot = undefined;
+      throw error;
+    });
+    return snapshot;
+  }
+
+  async function asset(
+    release: Release,
+    file: string,
+    hash: string,
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    const cached = await cache.read(hash);
+    if (cached && sha256(cached) === hash) return decode(cached);
+    if (offline)
+      throw new RegistryError("Verified file unavailable offline: " + file);
+    const pinned = CLI_CONFIG.githubUrl + "/" + release.commit + "/public/k";
+    let mismatch = false;
+    const sources = release.issuedAt
+      ? [CLI_CONFIG.registryUrl, pinned]
+      : [pinned];
+    for (const base of sources) {
+      signal?.throwIfAborted();
+      let bytes: Buffer;
+      try {
+        bytes = await fetchBytes(base + "/" + file, signal, 10_000);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!(error instanceof RegistryError) || error.status === undefined)
+          throw error;
+        continue;
+      }
+      if (sha256(bytes) !== hash) {
+        mismatch = true;
+        continue;
+      }
+      const data = decode(bytes);
+      await cache.write(hash, bytes);
+      return data;
+    }
+    if (mismatch)
+      throw new RegistryError("Registry checksum mismatch: " + file);
+    throw new RegistryError(
+      "Registry and pinned GitHub release unavailable: " + file,
+      0,
+    );
+  }
+
+  async function fetchRegistryItem(name: string, signal?: AbortSignal) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 128)
+      throw new RegistryError("Invalid hook name");
+    signal?.throwIfAborted();
+    const state = await current();
+    const hooks = state.hooks;
+    if (!Object.hasOwn(hooks, name))
+      throw new RegistryError("Hook not found in registry", 404);
+    const item = parseHook(
+      await asset(state, "hooks/" + name + ".json", hooks[name], signal),
+    );
+    if (item.name !== name)
+      throw new RegistryError("Registry returned a different hook name");
+    return item;
+  }
+
+  async function loadIndex() {
+    const state = await current();
+    const { hooks, index } = state;
+    const parsed = registryIndexSchema.safeParse(
+      await asset(state, "index.json", index),
+    );
+    if (!parsed.success) throw new RegistryError("Invalid registry index");
+    const names = new Set(parsed.data.items.map((item) => item.name));
+    if (
+      names.size !== parsed.data.items.length ||
+      names.size !== Object.keys(hooks).length ||
+      parsed.data.items.some((item) => !Object.hasOwn(hooks, item.name))
+    )
+      throw new RegistryError("Registry index does not match manifest");
+    return parsed.data;
+  }
+
+  function fetchRegistryIndex() {
+    index ??= loadIndex().catch((error) => {
       index = undefined;
       throw error;
     });
-  return index;
+    return index;
+  }
+  return { fetchRegistryIndex, fetchRegistryItem };
 }
+
+export const { fetchRegistryIndex, fetchRegistryItem } = createRegistryClient();

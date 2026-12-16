@@ -3,6 +3,12 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const fetchItem = vi.hoisted(() => vi.fn());
+vi.mock("../src/core/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/core/registry")>()),
+  fetchRegistryItem: fetchItem,
+}));
+
 const installDependenciesMock =
   vi.fn<
     (
@@ -32,6 +38,7 @@ describe("installHook", () => {
   beforeEach(async () => {
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "uselab-install-"));
     installDependenciesMock.mockReset();
+    fetchItem.mockReset();
     consoleLogSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -39,6 +46,7 @@ describe("installHook", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     await fs.remove(tempDir);
   });
 
@@ -384,32 +392,27 @@ describe("installHook", () => {
       ],
     });
 
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        Response.json({
-          name: "use-shared",
+    fetchItem.mockResolvedValue({
+      name: "use-shared",
+      type: "registry:hook",
+      files: [
+        {
           type: "registry:hook",
-          files: [
-            {
-              type: "registry:hook",
-              variants: {
-                ts: {
-                  path: "registry/use-shared.ts",
-                  target: "hooks/use-shared.ts",
-                  content: "export const shared = 1 as const;\n",
-                },
-                js: {
-                  path: "registry/use-shared.js",
-                  target: "hooks/use-shared.js",
-                  content: "export const shared = 1;\n",
-                },
-              },
+          variants: {
+            ts: {
+              path: "registry/use-shared.ts",
+              target: "hooks/use-shared.ts",
+              content: "export const shared = 1 as const;\n",
             },
-          ],
-        }),
-      ),
-    );
+            js: {
+              path: "registry/use-shared.js",
+              target: "hooks/use-shared.js",
+              content: "export const shared = 1;\n",
+            },
+          },
+        },
+      ],
+    });
 
     await installHook({
       hook: "./fixtures/use-counter.json",
@@ -519,17 +522,12 @@ describe("installHook", () => {
       ...main,
       registryDependencies: ["use-shared"],
     });
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce(
-          Response.json({ ...shared, files: [{ type, path: "shared.js" }] }),
-        )
-        .mockResolvedValueOnce(
-          Response.json({ ...shared, dependencies: ["file:../outside"] }),
-        ),
-    );
+    fetchItem
+      .mockResolvedValueOnce({
+        ...shared,
+        files: [{ type, path: "shared.js" }],
+      })
+      .mockResolvedValueOnce({ ...shared, dependencies: ["file:../outside"] });
     await expect(run()).rejects.toThrow("Missing file content");
     await expect(run()).rejects.toThrow("Invalid package specifier");
     expect(await fs.pathExists(path.join(tempDir, "hooks"))).toBe(false);
@@ -541,10 +539,7 @@ describe("installHook", () => {
       ...main,
       registryDependencies: ["use-shared"],
     });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json(shared)),
-    );
+    fetchItem.mockResolvedValue(shared);
     const target = path.join(tempDir, "hooks/use-shared.js");
     await fs.outputFile(target, "custom");
     await expect(run()).rejects.toThrow("--overwrite");
@@ -564,17 +559,15 @@ describe("installHook", () => {
       registryDependencies: ["use-shared", "useShared"],
       devDependencies: ["react"],
     });
-    const request = vi.fn(async () =>
-      Response.json({
-        ...shared,
-        registryDependencies: ["use-root"],
-        dependencies: ["react", "@scope/pkg@^1.0.0"],
-        devDependencies: ["@types/react"],
-      }),
-    );
-    vi.stubGlobal("fetch", request);
+    fetchItem.mockResolvedValue({
+      ...shared,
+      registryDependencies: ["use-root"],
+      dependencies: ["react", "@scope/pkg@^1.0.0"],
+      devDependencies: ["@types/react"],
+    });
     await run();
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(fetchItem).toHaveBeenCalledTimes(1);
+    expect(fetchItem).toHaveBeenCalledWith("use-shared");
     expect(installDependenciesMock).toHaveBeenCalledWith(
       ["react", "@scope/pkg@^1.0.0"],
       ["@types/react"],
@@ -624,5 +617,15 @@ describe("installHook", () => {
     expect(await fs.pathExists(path.join(tempDir, "hooks/use-root.js"))).toBe(
       false,
     );
+  });
+
+  it("stops before package managers and file changes in offline mode", async () => {
+    const run = await fixture({ ...main, dependencies: ["react"] });
+    vi.stubEnv("USELAB_OFFLINE", "1");
+    await expect(run()).rejects.toThrow(
+      "Cannot install package dependencies offline",
+    );
+    expect(installDependenciesMock).not.toHaveBeenCalled();
+    expect(await fs.pathExists(path.join(tempDir, "hooks"))).toBe(false);
   });
 });

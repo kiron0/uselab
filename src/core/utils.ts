@@ -42,6 +42,8 @@ const IGNORE_SCAN_DIRS = new Set([
   "out",
 ]);
 
+const MAX_SCAN_ENTRIES = 20_000;
+
 export async function getConfig(cwd: string): Promise<Config> {
   const file = path.join(cwd, CLI_CONFIG.name + ".json");
   if (!(await inspectPath(cwd, file))) return {};
@@ -239,10 +241,14 @@ async function detectSourceLanguage(
 ): Promise<RegistryFileLanguage | null> {
   const pending = [cwd];
   let foundJavaScript = false;
+  let scanned = 0;
 
-  while (pending.length > 0) {
+  while (pending.length > 0 && scanned < MAX_SCAN_ENTRIES) {
     const currentPath = pending.pop()!;
-    const entries = await fs.readdir(currentPath, { withFileTypes: true });
+    const entries = await fs
+      .readdir(currentPath, { withFileTypes: true })
+      .catch(() => []);
+    scanned += entries.length;
 
     for (const entry of entries) {
       if (entry.isDirectory()) {
@@ -378,8 +384,6 @@ export function normalizeRegistryFileForLanguage(
   };
 }
 
-// Keep one row. With free initial skips this finds the closest substring
-// without running a new distance calculation at every possible offset.
 function calculateSimilarity(
   query: string,
   text: string,
@@ -493,8 +497,6 @@ export function findSimilarHooks(
     .map((item) => item.hook);
 }
 
-// Only registry package names with optional tags or simple version ranges.
-// Do not pass paths, tarballs, aliases, URLs or options to package managers.
 export function validatePackageSpec(spec: string) {
   if (
     spec.length > 256 ||
@@ -527,7 +529,6 @@ export async function installDependencies(
     validatePackageSpec(spec);
   const flags = ["--ignore-scripts"];
   if (manager === "yarn") {
-    // Yarn Classic and modern Yarn have different flags.
     const lock = path.join(cwd, "yarn.lock");
     if (
       (await fs.pathExists(path.join(cwd, ".yarnrc.yml"))) ||
@@ -605,7 +606,10 @@ async function runCommand(
       if (code === 0) resolve();
       else reject(new Error(command + " failed with exit code " + code));
     });
-    child.once("error", reject);
+    child.once("error", (error) => {
+      signal?.removeEventListener("abort", stop);
+      reject(error);
+    });
   });
 }
 
