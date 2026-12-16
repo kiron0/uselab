@@ -1,54 +1,10 @@
 import chalk from "chalk";
-import { Command } from "commander";
+import { Command, CommanderError, Option } from "commander";
 
 import { CLI_CONFIG } from "../core/config";
 
-const gracefulShutdown = (_signal: string) => {
-  console.log();
-  console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-  console.log(chalk.gray("Happy coding! 🚀"));
-  console.log();
-  process.exit(0);
-};
-
-let processHandlersRegistered = false;
-
-function registerProcessHandlers(): void {
-  if (processHandlersRegistered) {
-    return;
-  }
-
-  processHandlersRegistered = true;
-
-  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
-  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-  process.on("SIGQUIT", () => gracefulShutdown("SIGQUIT"));
-
-  process.on("uncaughtException", (error) => {
-    console.log();
-    console.log(chalk.red("❌ An unexpected error occurred:"));
-    console.log(chalk.gray(error.message));
-    console.log();
-    console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-    console.log(chalk.gray("Happy coding! 🚀"));
-    console.log();
-    process.exit(1);
-  });
-
-  process.on("unhandledRejection", (reason) => {
-    console.log();
-    console.log(chalk.red("❌ An unexpected error occurred:"));
-    console.log(chalk.gray(String(reason)));
-    console.log();
-    console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-    console.log(chalk.gray("Happy coding! 🚀"));
-    console.log();
-    process.exit(1);
-  });
-}
-
 export function createProgram(): Command {
-  const program = new Command();
+  const program = new Command().exitOverride();
 
   program
     .name(CLI_CONFIG.name)
@@ -59,7 +15,10 @@ export function createProgram(): Command {
     .command("add")
     .description("Add a hook to your project")
     .argument("[hooks...]", "The name(s) of the hook(s) to add")
-    .option("-y, --yes", "Skip confirmation prompts")
+    .option(
+      "-y, --yes",
+      "Approve package installs (use --overwrite for existing files)",
+    )
     .option("--overwrite", "Overwrite existing files")
     .option("--js", "Install the JavaScript variant when available")
     .option("--ts", "Install the TypeScript variant")
@@ -79,24 +38,14 @@ Examples:
   ${CLI_CONFIG.name} add ./local-hooks/use-custom.json
 
 Notes:
-  - Accepts registry names, URLs, and local JSON files
+  - Accepts registry names, direct HTTPS URLs, and local JSON files
   - Detects TypeScript or JavaScript automatically
   - Use --ts or --js to override
 `,
     )
     .action(async (hooks: string[], options: Record<string, unknown>) => {
-      try {
-        const { handleAddCommand } = await import("./commands");
-        await handleAddCommand(hooks, options);
-      } catch (error) {
-        console.error(chalk.red(`Error: ${error}`));
-
-        console.log();
-        console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-        console.log(chalk.gray("Happy coding! 🚀"));
-        console.log();
-        process.exit(1);
-      }
+      const { handleAddCommand } = await import("./commands");
+      await handleAddCommand(hooks, options);
     });
 
   program
@@ -114,25 +63,19 @@ Creates or updates ${CLI_CONFIG.name}.json for the current project.
 `,
     )
     .action(async (options: Record<string, unknown>) => {
-      try {
-        const { handleInitCommand } = await import("./commands");
-        await handleInitCommand(options);
-      } catch (error) {
-        console.error(chalk.red(`Error: ${error}`));
-
-        console.log();
-        console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-        console.log(chalk.gray("Happy coding! 🚀"));
-        console.log();
-        process.exit(1);
-      }
+      const { handleInitCommand } = await import("./commands");
+      await handleInitCommand(options);
     });
 
   program
     .command("view")
     .description("View hook details before installing")
     .argument("[hooks...]", "The name(s) of the hook(s) to view")
-    .option("--format <format>", "Output format (code, json)", "code")
+    .addOption(
+      new Option("--format <format>", "Output format")
+        .choices(["code", "json"])
+        .default("code"),
+    )
     .addHelpText(
       "after",
       `
@@ -143,18 +86,8 @@ Examples:
 `,
     )
     .action(async (hooks: string[], options: Record<string, unknown>) => {
-      try {
-        const { handleViewCommand } = await import("./commands");
-        await handleViewCommand(hooks, options);
-      } catch (error) {
-        console.error(chalk.red(`Error: ${error}`));
-
-        console.log();
-        console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-        console.log(chalk.gray("Happy coding! 🚀"));
-        console.log();
-        process.exit(1);
-      }
+      const { handleViewCommand } = await import("./commands");
+      await handleViewCommand(hooks, options);
     });
 
   program
@@ -168,7 +101,11 @@ Examples:
       "0",
     )
     .option("--skip-limit", "Ignore pagination and show all results")
-    .option("--format <format>", "Output format (table, json)", "table")
+    .addOption(
+      new Option("--format <format>", "Output format")
+        .choices(["table", "json"])
+        .default("table"),
+    )
     .addHelpText(
       "after",
       `
@@ -180,28 +117,19 @@ Examples:
 `,
     )
     .action(async (options: Record<string, unknown>) => {
-      try {
-        const { handleListCommand } = await import("./commands");
-        await handleListCommand(options);
-      } catch (error) {
-        console.error(chalk.red(`Error: ${error}`));
-        console.log(
-          chalk.gray("Visit the registry to see all available hooks:"),
-        );
-        console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
-
-        console.log();
-        console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-        console.log(chalk.gray("Happy coding! 🚀"));
-        console.log();
-        process.exit(1);
-      }
+      const { handleListCommand } = await import("./commands");
+      await handleListCommand(options);
     });
 
   program
     .command("search")
     .description("Search for hooks in the registry")
     .argument("[query]", "Search query string")
+    .addOption(
+      new Option("--format <format>", "Output format")
+        .choices(["table", "json"])
+        .default("table"),
+    )
     .option("-q, --query <query>", "Search query string")
     .option("-l, --limit <number>", "Maximum number of results", "100")
     .option("-o, --offset <number>", "Number of results to skip", "0")
@@ -217,25 +145,11 @@ Examples:
     )
     .action(
       async (query: string | undefined, options: Record<string, unknown>) => {
-        try {
-          const { handleSearchCommand } = await import("./commands");
-          await handleSearchCommand({
-            ...options,
-            query: (options.query as string | undefined) || query,
-          });
-        } catch (error) {
-          console.error(chalk.red(`Error: ${error}`));
-          console.log(
-            chalk.gray("Visit the registry to see all available hooks:"),
-          );
-          console.log(chalk.cyan(`${CLI_CONFIG.registryUrl}/docs/hooks`));
-
-          console.log();
-          console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-          console.log(chalk.gray("Happy coding! 🚀"));
-          console.log();
-          process.exit(1);
-        }
+        const { handleSearchCommand } = await import("./commands");
+        await handleSearchCommand({
+          ...options,
+          query: (options.query as string | undefined) || query,
+        });
       },
     );
 
@@ -256,61 +170,29 @@ Reads a registry file and writes built hook JSON files to the output directory.
 `,
     )
     .action(async (options: Record<string, unknown>) => {
-      try {
-        const { handleBuildCommand } = await import("./commands");
-        await handleBuildCommand(options);
-      } catch (error) {
-        console.error(chalk.red(`Error: ${error}`));
-
-        console.log();
-        console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-        console.log(chalk.gray("Happy coding! 🚀"));
-        console.log();
-        process.exit(1);
-      }
+      const { handleBuildCommand } = await import("./commands");
+      await handleBuildCommand(options);
     });
-
-  program.on("command:*", () => {
-    console.error(chalk.red(`Invalid command: ${program.args.join(" ")}`));
-    console.log(chalk.yellow("See --help for a list of available commands."));
-
-    console.log();
-    console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-    console.log(chalk.gray("Happy coding! 🚀"));
-    console.log();
-    process.exit(1);
-  });
-
-  program.exitOverride();
 
   return program;
 }
 
 export async function runCLI(argv: string[] = process.argv): Promise<void> {
-  registerProcessHandlers();
-
-  const program = createProgram();
-
   try {
-    await program.parseAsync(argv);
-  } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      ((error as { code: string }).code === "commander.help" ||
-        (error as { code: string }).code === "commander.helpDisplayed" ||
-        (error as { code: string }).code === "commander.version")
-    ) {
-      process.exit(0);
+    await createProgram().parseAsync(argv);
+  } catch (error) {
+    if (error instanceof CommanderError) {
+      process.exitCode = error.exitCode;
+      return;
     }
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(chalk.red(`Error: ${message}`));
-
-    console.log();
-    console.log(chalk.blue(`✨ Thank you for using ${CLI_CONFIG.name}!`));
-    console.log(chalk.gray("Happy coding! 🚀"));
-    console.log();
-    process.exit(1);
+    const message =
+      error instanceof Error ? error.message : "Unexpected failure";
+    console.error(chalk.red("Error: " + message));
+    process.exitCode =
+      error instanceof Error &&
+      "exitCode" in error &&
+      typeof error.exitCode === "number"
+        ? error.exitCode
+        : 1;
   }
 }

@@ -1,7 +1,16 @@
-import { transformSync } from "@babel/core";
+import { transformSync, type PluginObject } from "@babel/core";
 import presetTypeScript from "@babel/preset-typescript";
 import chalk from "chalk";
-import fs from "fs-extra";
+import {
+  inspectPath,
+  readJson,
+  readText,
+  validateSourceName,
+  writeAtomic,
+  MAX_JSON_BYTES,
+  MAX_FILE_BYTES,
+} from "./files";
+import { validatePackageSpec } from "./utils";
 import path from "path";
 
 import { RegistryItem, RegistryItemFile, registrySchema } from "./types";
@@ -12,174 +21,128 @@ export interface BuildOptions {
   cwd?: string;
 }
 
-function isTypeScriptFile(filePath: string): boolean {
-  return filePath.endsWith(".ts") || filePath.endsWith(".tsx");
-}
-
 function toJavaScriptPath(filePath: string): string {
-  if (filePath.endsWith(".tsx")) {
-    return filePath.slice(0, -4) + ".jsx";
-  }
-
-  if (filePath.endsWith(".ts")) {
-    return filePath.slice(0, -3) + ".js";
-  }
-
-  return filePath;
+  return filePath.replace(/\.([mc]?)ts(x?)$/, ".$1js$2");
 }
 
-function normalizeGeneratedJavaScriptLayout(content: string): string {
-  return content.replace(/(\r?\n){3,}/g, "\n\n").trimEnd() + "\n";
+async function readSource(cwd: string, source: string) {
+  validateSourceName(source, "source path");
+  const file = path.resolve(cwd, source);
+  if (!(await inspectPath(cwd, file)))
+    throw new Error("File not found: " + file);
+  return readText(file);
 }
 
-function resolveSourcePath(cwd: string, filePath: string): string {
-  const sourceRoot = path.resolve(cwd);
-  const resolvedPath = path.resolve(sourceRoot, filePath);
+// Babel's extension rewrite maps TSX to JS. This registry emits JSX.
+const rewriteImports: PluginObject = {
+  visitor: {
+    StringLiteral({ node, key, parentPath }) {
+      if (
+        key === "source" &&
+        (parentPath.isImportDeclaration() ||
+          parentPath.isExportNamedDeclaration() ||
+          parentPath.isExportAllDeclaration() ||
+          parentPath.isImportExpression()) &&
+        /^\.\.?\//.test(node.value)
+      ) {
+        node.value = toJavaScriptPath(node.value);
+      }
+    },
+  },
+};
 
-  if (
-    resolvedPath !== sourceRoot &&
-    !resolvedPath.startsWith(`${sourceRoot}${path.sep}`)
-  ) {
-    throw new Error(
-      `Invalid source path: ${filePath}. Paths must stay within ${sourceRoot}.`,
-    );
-  }
-
-  return resolvedPath;
-}
-
-async function assertRealSourcePathWithinCwd(
-  cwd: string,
-  sourcePath: string,
-): Promise<void> {
-  const [realSourceRoot, realSourcePath] = await Promise.all([
-    fs.realpath(path.resolve(cwd)),
-    fs.realpath(sourcePath),
-  ]);
-
-  if (
-    realSourcePath !== realSourceRoot &&
-    !realSourcePath.startsWith(`${realSourceRoot}${path.sep}`)
-  ) {
-    throw new Error(
-      `Invalid source path: ${sourcePath}. Symlink resolves outside ${cwd}.`,
-    );
-  }
-}
-
-async function transpileTypeScriptToJavaScript(
+function transpileTypeScriptToJavaScript(
   content: string,
   filePath: string,
-): Promise<string> {
-  const transformed = transformSync(content, {
-    filename: filePath,
-    babelrc: false,
-    configFile: false,
-    comments: true,
-    compact: false,
-    retainLines: true,
-    presets: [
-      [
-        presetTypeScript,
-        {
-          onlyRemoveTypeImports: true,
-        },
+): string {
+  let transformed;
+  try {
+    transformed = transformSync(content, {
+      filename: filePath,
+      babelrc: false,
+      configFile: false,
+      inputSourceMap: false,
+      browserslistConfigFile: false,
+      comments: true,
+      compact: false,
+      retainLines: true,
+      plugins: [() => rewriteImports],
+      presets: [
+        [
+          presetTypeScript,
+          {
+            onlyRemoveTypeImports: false,
+          },
+        ],
       ],
-    ],
-  });
-
-  if (!transformed?.code) {
+    });
+  } catch (error) {
+    // Babel syntax errors contain a code frame that can expose source in CI logs.
+    const loc = (error as { loc?: { line: number; column: number } })?.loc;
+    const position = loc
+      ? " at line " + loc.line + ", column " + (loc.column + 1)
+      : "";
+    throw new Error(
+      "Failed to transpile TypeScript file " + filePath + position,
+    );
+  }
+  if (transformed?.code == null) {
     throw new Error(`Failed to transpile TypeScript file: ${filePath}`);
   }
 
-  return normalizeGeneratedJavaScriptLayout(transformed.code);
+  // Reformatting whitespace with a regex also changes multiline template values.
+  return transformed.code.trimEnd() + "\n";
 }
 
 async function buildRegistryFile(
   file: RegistryItemFile,
   cwd: string,
 ): Promise<RegistryItemFile> {
-  if ("variants" in file) {
-    const tsFilePath = resolveSourcePath(cwd, file.variants.ts.path);
-
-    if (!(await fs.pathExists(tsFilePath))) {
-      throw new Error(`File not found: ${tsFilePath}`);
-    }
-    await assertRealSourcePathWithinCwd(cwd, tsFilePath);
-
-    const tsContent = await fs.readFile(tsFilePath, "utf-8");
-    const jsContent = await transpileTypeScriptToJavaScript(
-      tsContent,
-      file.variants.ts.path,
-    );
-
-    return {
-      type: file.type,
-      variants: {
-        ts: {
-          path: file.variants.ts.path,
-          content: tsContent,
-          target: file.variants.ts.target,
-        },
-        js: {
-          path: file.variants.js.path,
-          content: jsContent,
-          target: file.variants.js.target,
-        },
-      },
-    };
+  const source = "variants" in file ? file.variants.ts : file;
+  const content = await readSource(cwd, source.path);
+  if (source.target) validateSourceName(source.target, "hook target path");
+  const jsPath = toJavaScriptPath(source.path);
+  if (jsPath === source.path) {
+    if ("variants" in file) throw new Error("Expected a TypeScript variant");
+    return { ...file, content };
   }
-
-  const filePath = resolveSourcePath(cwd, file.path);
-
-  if (!(await fs.pathExists(filePath))) {
-    throw new Error(`File not found: ${filePath}`);
-  }
-  await assertRealSourcePathWithinCwd(cwd, filePath);
-
-  const content = await fs.readFile(filePath, "utf-8");
-
-  if (isTypeScriptFile(file.path)) {
-    return {
-      type: file.type,
-      variants: {
-        ts: {
-          path: file.path,
-          content,
-          target: file.target,
-        },
-        js: {
-          path: toJavaScriptPath(file.path),
-          content: await transpileTypeScriptToJavaScript(content, file.path),
-          target: file.target ? toJavaScriptPath(file.target) : undefined,
-        },
-      },
-    };
-  }
-
+  const js =
+    "variants" in file
+      ? file.variants.js
+      : {
+          path: jsPath,
+          target: source.target && toJavaScriptPath(source.target),
+        };
+  validateSourceName(js.path, "JavaScript variant path");
+  if (js.target) validateSourceName(js.target, "hook target path");
+  const generated = transpileTypeScriptToJavaScript(content, source.path);
+  if (Buffer.byteLength(generated) > MAX_FILE_BYTES)
+    throw new Error("Generated JavaScript exceeds file size limit");
   return {
-    path: file.path,
-    content,
     type: file.type,
-    target: file.target,
+    variants: {
+      ts: { path: source.path, target: source.target, content },
+      js: { path: js.path, target: js.target, content: generated },
+    },
   };
 }
 
 export async function buildRegistry(options: BuildOptions): Promise<void> {
-  const cwd = options.cwd || process.cwd();
+  const cwd = path.resolve(options.cwd || process.cwd());
   const registryPath = path.resolve(cwd, options.registry);
   const outputPath = path.resolve(cwd, options.output);
 
-  if (!(await fs.pathExists(registryPath))) {
+  if (!(await inspectPath(cwd, registryPath))) {
     throw new Error(`Registry file not found: ${registryPath}`);
   }
 
-  const registryResult = registrySchema.safeParse(
-    await fs.readJson(registryPath),
-  );
+  const registryResult = registrySchema.safeParse(await readJson(registryPath));
 
   if (!registryResult.success) {
-    throw new Error(`Invalid registry format: ${registryResult.error.message}`);
+    throw new Error(
+      "Invalid registry format at " +
+        registryResult.error.issues[0].path.join("."),
+    );
   }
 
   const registry = registryResult.data;
@@ -189,27 +152,51 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
     return;
   }
 
-  await fs.ensureDir(outputPath);
-
-  console.log(chalk.blue(`Building ${registry.items.length} hooks...`));
-
-  let builtCount = 0;
-
+  if (outputPath !== cwd) await inspectPath(cwd, outputPath, true);
+  const names = new Set<string>();
   for (const item of registry.items) {
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(item.name)) {
-      throw new Error(
-        `Invalid registry item name: ${item.name}. Names must use kebab-case.`,
-      );
+    if (
+      item.name.length > 128 ||
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(item.name)
+    ) {
+      throw new Error("Invalid registry item name. Names must use kebab-case.");
     }
+    if (names.has(item.name))
+      throw new Error("Duplicate registry item: " + item.name);
+    names.add(item.name);
+    for (const spec of [
+      ...(item.dependencies ?? []),
+      ...(item.devDependencies ?? []),
+    ])
+      validatePackageSpec(spec);
+    const out = path.join(outputPath, item.name + ".json");
+    if (
+      [
+        registryPath,
+        path.join(cwd, "package.json"),
+        path.join(cwd, "uselab.json"),
+      ].some((file) => file.toLowerCase() === out.toLowerCase())
+    )
+      throw new Error("Output would replace project metadata");
+    await inspectPath(cwd, out);
+  }
 
+  console.log(chalk.blue("Building " + registry.items.length + " hooks..."));
+  let builtCount = 0;
+  for (const item of registry.items) {
     if (!item.files || item.files.length === 0) {
       console.log(chalk.yellow(`Skipping ${item.name}: no files`));
       continue;
     }
 
-    const filesWithContent = await Promise.all(
-      item.files.map((file) => buildRegistryFile(file, cwd)),
-    );
+    const filesWithContent: RegistryItemFile[] = [];
+    let bytes = 0;
+    for (const file of item.files) {
+      const built = await buildRegistryFile(file, cwd);
+      bytes += Buffer.byteLength(JSON.stringify(built));
+      if (bytes > MAX_JSON_BYTES) throw new Error("Built hook exceeds 4 MiB");
+      filesWithContent.push(built);
+    }
 
     const hookJson: RegistryItem & { $schema?: string } = {
       $schema: "https://usekit.vercel.app/schema/registry-item.json",
@@ -224,7 +211,10 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
     };
 
     const hookOutputPath = path.join(outputPath, `${item.name}.json`);
-    await fs.writeJson(hookOutputPath, hookJson, { spaces: 2 });
+    const json = JSON.stringify(hookJson, null, 2) + "\n";
+    if (Buffer.byteLength(json) > MAX_JSON_BYTES)
+      throw new Error("Built hook exceeds 4 MiB");
+    await writeAtomic(cwd, hookOutputPath, json, true);
     builtCount++;
 
     console.log(chalk.green(`✓ Built ${item.name}`));

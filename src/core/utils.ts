@@ -1,27 +1,33 @@
-import chalk from "chalk";
+import os from "node:os";
+import path from "node:path";
 import fs from "fs-extra";
-import inquirer from "inquirer";
-import os from "os";
-import path from "path";
+import { createInterface } from "node:readline/promises";
+import spawn from "cross-spawn";
+import {
+  assertWithin,
+  inspectPath,
+  readJson,
+  validateSourceName,
+  writeAtomic,
+} from "./files";
+import { parseHook } from "./registry";
+export {
+  fetchRegistryIndex,
+  fetchRegistryItem,
+  fetchHookFromUrl,
+} from "./registry";
 
 import { CLI_CONFIG } from "./config";
 import {
   Config,
   InstallOptions,
-  Registry,
+  HookSummary,
   RegistryFileLanguage,
   RegistryItem,
   RegistryItemFile,
   RegistryItemFileVariant,
 } from "./types";
 
-const registryIndexCacheState: {
-  data: Registry | null;
-  promise: Promise<Registry> | null;
-} = { data: null, promise: null };
-
-const packageManagerCache = new Map<string, string>();
-const NETWORK_TIMEOUT = 30_000;
 const IGNORE_SCAN_DIRS = new Set([
   ".git",
   ".next",
@@ -30,98 +36,100 @@ const IGNORE_SCAN_DIRS = new Set([
   "coverage",
   "dist",
   "node_modules",
+  ".yarn",
+  ".pnpm-store",
+  ".cache",
   "out",
 ]);
 
 export async function getConfig(cwd: string): Promise<Config> {
-  const configPath = path.join(cwd, `${CLI_CONFIG.name}.json`);
-
-  if (await fs.pathExists(configPath)) {
-    const config = await fs.readJson(configPath);
-    return config;
+  const file = path.join(cwd, CLI_CONFIG.name + ".json");
+  if (!(await inspectPath(cwd, file))) return {};
+  const config = await readJson(file);
+  if (
+    !config ||
+    typeof config !== "object" ||
+    Array.isArray(config) ||
+    ("hooks" in config &&
+      (typeof config.hooks !== "string" || !config.hooks.trim()))
+  ) {
+    throw new Error("Invalid uselab.json configuration");
   }
-
-  return {};
+  return config as Config;
 }
 
 export async function saveConfig(config: Config, cwd: string): Promise<void> {
-  const configPath = path.join(cwd, `${CLI_CONFIG.name}.json`);
-  await fs.writeJson(configPath, config, { spaces: 2 });
+  const file = path.join(cwd, CLI_CONFIG.name + ".json");
+  await writeAtomic(
+    cwd,
+    file,
+    JSON.stringify(config, null, 2) + "\n",
+    Boolean(await inspectPath(cwd, file)),
+  );
 }
 
-export async function getHooksDir(cwd: string): Promise<string> {
-  const config = await getConfig(cwd);
-
-  if (config.hooks) {
-    return path.resolve(cwd, config.hooks);
+export async function getHooksDir(
+  cwd: string,
+  override?: string,
+  config?: Config,
+): Promise<string> {
+  const configured = override ?? (config ?? (await getConfig(cwd))).hooks;
+  const target = path.resolve(
+    cwd,
+    configured ??
+      ((await fs.pathExists(path.join(cwd, "src"))) ? "src/hooks" : "hooks"),
+  );
+  const relative = assertWithin(cwd, target, "hooks directory");
+  if (
+    relative
+      .split(path.sep)
+      .some(
+        (part) =>
+          part.startsWith(".") ||
+          /^node_modules$/i.test(part) ||
+          /[\p{Cc}\p{Cf}]/u.test(part),
+      )
+  ) {
+    throw new Error("Invalid hooks directory");
   }
-
-  const srcDir = path.join(cwd, "src");
-  if (await fs.pathExists(srcDir)) {
-    return path.join(srcDir, "hooks");
-  }
-
-  return path.join(cwd, "hooks");
-}
-
-export async function ensureHooksDir(hooksDir: string): Promise<void> {
-  await fs.ensureDir(hooksDir);
+  await inspectPath(cwd, target, true);
+  return target;
 }
 
 export async function fileExists(filePath: string): Promise<boolean> {
-  return await fs.pathExists(filePath);
-}
-
-export async function readFile(filePath: string): Promise<string> {
-  return await fs.readFile(filePath, "utf-8");
-}
-
-export async function writeFile(
-  filePath: string,
-  content: string,
-): Promise<void> {
-  await fs.ensureDir(path.dirname(filePath));
-  await fs.writeFile(filePath, content, "utf-8");
-}
-
-export async function copyFile(src: string, dest: string): Promise<void> {
-  await fs.ensureDir(path.dirname(dest));
-  await fs.copy(src, dest);
-}
-
-export async function promptForOverwrite(filePath: string): Promise<boolean> {
-  console.log(chalk.yellow(`File already exists: ${filePath}`));
-
-  const { overwrite } = await inquirer.prompt([
-    {
-      type: "confirm",
-      name: "overwrite",
-      message: "Do you want to overwrite it?",
-      default: false,
-    },
-  ]);
-
-  return overwrite;
+  return fs.pathExists(filePath);
 }
 
 export async function promptForConfirmation(message: string): Promise<boolean> {
-  const { confirm } = await inquirer.prompt([
-    {
-      type: "confirm",
-      name: "confirm",
-      message,
-      default: true,
-    },
-  ]);
-
-  return confirm;
+  if (!process.stdin.isTTY)
+    throw new Error(
+      "Confirmation required. Use --yes to approve changes in non-interactive mode.",
+    );
+  const prompt = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  const controller = new AbortController();
+  prompt.once("SIGINT", () => controller.abort());
+  prompt.once("close", () => controller.abort());
+  try {
+    const answer = await prompt.question(message + " [y/N] ", {
+      signal: controller.signal,
+    });
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    prompt.close();
+  }
 }
 
 export function validateHookName(hookName: string): boolean {
   const camelCaseRegex = /^[a-z][a-zA-Z0-9]*$/;
   const kebabCaseRegex = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-  return camelCaseRegex.test(hookName) || kebabCaseRegex.test(hookName);
+  return (
+    hookName.length <= 128 &&
+    (camelCaseRegex.test(hookName) || kebabCaseRegex.test(hookName))
+  );
 }
 
 export function formatHookName(hookName: string): string {
@@ -149,7 +157,8 @@ export function resolveHookInstallPath(
   targetPath?: string,
 ): string {
   const hooksRoot = path.resolve(hooksDir);
-  const requestedPath = (targetPath || filePath).replace(/\\/g, "/");
+  const requestedPath = (targetPath ?? filePath).replace(/\\/g, "/");
+  validateSourceName(requestedPath, "hook target path");
   const normalizedPath = targetPath
     ? requestedPath
         .replace(/^\.\/+/, "")
@@ -161,18 +170,8 @@ export function resolveHookInstallPath(
         .replace(/^registry\//, "")
         .replace(/^src\/hooks\//, "")
         .replace(/^hooks\//, "");
-  const fallbackPath = path.basename(filePath);
-  const resolvedPath = path.resolve(hooksRoot, normalizedPath || fallbackPath);
-
-  if (
-    resolvedPath !== hooksRoot &&
-    !resolvedPath.startsWith(`${hooksRoot}${path.sep}`)
-  ) {
-    throw new Error(
-      `Invalid hook target path: ${targetPath || filePath}. Paths must stay within ${hooksRoot}.`,
-    );
-  }
-
+  const resolvedPath = path.resolve(hooksRoot, normalizedPath);
+  assertWithin(hooksRoot, resolvedPath, "hook target path");
   return resolvedPath;
 }
 
@@ -192,72 +191,16 @@ export function getImportPathFromProjectRoot(
     : `./${normalizedPath}`;
 }
 
-async function fetchWithTimeout(url: string): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), NETWORK_TIMEOUT);
-
-  try {
-    return await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": `${CLI_CONFIG.name}/${CLI_CONFIG.version}`,
-        Accept: "application/json",
-      },
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(`Request timeout after ${NETWORK_TIMEOUT}ms`);
-    }
-
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-async function fetchJson(url: string): Promise<Response> {
-  const response = await fetchWithTimeout(url);
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch: HTTP ${response.status}`);
-  }
-
-  return response;
-}
-
 export function detectHookSource(hook: string): "url" | "local" | "registry" {
-  try {
-    const url = new URL(hook);
-    if (url.protocol === "http:" || url.protocol === "https:") {
-      return "url";
-    }
-  } catch {}
-
+  if (/^(?:https?:|[a-z][a-z0-9+.-]*:\/\/)/i.test(hook.trim())) return "url";
   if (
-    hook.startsWith("./") ||
-    hook.startsWith("../") ||
-    hook.startsWith("/") ||
-    hook.startsWith("~")
-  ) {
+    /^\.{1,2}[\\/]/.test(hook) ||
+    path.isAbsolute(hook) ||
+    hook.startsWith("~") ||
+    hook.endsWith(".json")
+  )
     return "local";
-  }
-
   return "registry";
-}
-
-export async function fetchHookFromUrl(url: string): Promise<RegistryItem> {
-  try {
-    const response = await fetchWithTimeout(url);
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch hook from URL: HTTP ${response.status}`);
-    }
-
-    return (await response.json()) as RegistryItem;
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to fetch hook from URL: ${message}`);
-  }
 }
 
 export async function readHookFromLocalPath(
@@ -271,8 +214,7 @@ export async function readHookFromLocalPath(
       throw new Error(`Hook file not found: ${resolvedPath}`);
     }
 
-    const content = await readFile(resolvedPath);
-    return JSON.parse(content) as RegistryItem;
+    return parseHook(await readJson(resolvedPath));
   } catch (error: unknown) {
     if (error instanceof SyntaxError) {
       throw new Error(`Invalid JSON in hook file: ${error.message}`);
@@ -280,49 +222,6 @@ export async function readHookFromLocalPath(
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Failed to read hook from local path: ${message}`);
   }
-}
-
-export async function fetchRegistryItem(
-  hookName: string,
-): Promise<RegistryItem> {
-  try {
-    const url = `${CLI_CONFIG.registryUrl}/k/hooks/${hookName}.json`;
-    const response = await fetchJson(url);
-
-    return (await response.json()) as RegistryItem;
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to fetch hook '${hookName}': ${message}`);
-  }
-}
-
-export async function fetchRegistryIndex(): Promise<Registry> {
-  if (registryIndexCacheState.data) {
-    return registryIndexCacheState.data;
-  }
-
-  if (registryIndexCacheState.promise) {
-    return registryIndexCacheState.promise;
-  }
-
-  registryIndexCacheState.promise = (async () => {
-    try {
-      const url = `${CLI_CONFIG.registryUrl}/k/index.json`;
-      const response = await fetchJson(url);
-
-      const json = (await response.json()) as Registry;
-      registryIndexCacheState.data = json;
-      return json;
-    } catch (error: unknown) {
-      registryIndexCacheState.data = null;
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to fetch registry index: ${message}`);
-    } finally {
-      registryIndexCacheState.promise = null;
-    }
-  })();
-
-  return registryIndexCacheState.promise;
 }
 
 async function hasAnyFile(cwd: string, fileNames: string[]): Promise<boolean> {
@@ -342,39 +241,7 @@ async function detectSourceLanguage(
   let foundJavaScript = false;
 
   while (pending.length > 0) {
-    const currentPath = pending.shift() as string;
-
-    if (!(await fs.pathExists(currentPath))) {
-      continue;
-    }
-
-    const stat = await fs.stat(currentPath);
-
-    if (stat.isFile()) {
-      const fileName = path.basename(currentPath);
-
-      if (
-        fileName.endsWith(".ts") ||
-        fileName.endsWith(".tsx") ||
-        fileName.endsWith(".mts") ||
-        fileName.endsWith(".cts") ||
-        fileName.endsWith(".d.ts")
-      ) {
-        return "ts";
-      }
-
-      if (
-        fileName.endsWith(".js") ||
-        fileName.endsWith(".jsx") ||
-        fileName.endsWith(".mjs") ||
-        fileName.endsWith(".cjs")
-      ) {
-        foundJavaScript = true;
-      }
-
-      continue;
-    }
-
+    const currentPath = pending.pop()!;
     const entries = await fs.readdir(currentPath, { withFileTypes: true });
 
     for (const entry of entries) {
@@ -443,7 +310,7 @@ export async function detectProjectLanguage(
 
   if (await fs.pathExists(packageJsonPath)) {
     try {
-      const packageJson = await fs.readJson(packageJsonPath);
+      const packageJson = await readManifest(cwd);
       const allDependencies = {
         ...packageJson.dependencies,
         ...packageJson.devDependencies,
@@ -511,74 +378,44 @@ export function normalizeRegistryFileForLanguage(
   };
 }
 
-function levenshteinDistance(str1: string, str2: string): number {
-  const m = str1.length;
-  const n = str2.length;
-  const dp: number[][] = [];
-
-  for (let i = 0; i <= m; i++) {
-    dp[i] = [i];
-  }
-  for (let j = 0; j <= n; j++) {
-    dp[0][j] = j;
-  }
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (str1[i - 1] === str2[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1];
-      } else {
-        dp[i][j] = Math.min(
-          dp[i - 1][j] + 1,
-          dp[i][j - 1] + 1,
-          dp[i - 1][j - 1] + 1,
-        );
-      }
+// Keep one row. With free initial skips this finds the closest substring
+// without running a new distance calculation at every possible offset.
+function calculateSimilarity(
+  query: string,
+  text: string,
+  partial = false,
+): number {
+  const row = Array.from({ length: query.length + 1 }, (_, i) => i);
+  let best = query.length;
+  for (let j = 1; j <= text.length; j++) {
+    let diagonal = row[0];
+    row[0] = partial ? 0 : j;
+    for (let i = 1; i <= query.length; i++) {
+      const previous = row[i];
+      row[i] =
+        query[i - 1] === text[j - 1]
+          ? diagonal
+          : 1 + Math.min(previous, row[i - 1], diagonal);
+      diagonal = previous;
     }
+    best = Math.min(best, row[query.length]);
   }
-
-  return dp[m][n];
-}
-
-function calculateSimilarity(str1: string, str2: string): number {
-  const maxLen = Math.max(str1.length, str2.length);
-  if (maxLen === 0) return 1;
-  const distance = levenshteinDistance(str1, str2);
-  return 1 - distance / maxLen;
-}
-
-function isSubstringMatch(searchTerm: string, hookName: string): boolean {
-  const hookParts = hookName.split("-");
-  const searchLower = searchTerm.toLowerCase();
-
-  for (const part of hookParts) {
-    if (part.includes(searchLower) || searchLower.includes(part)) {
-      return true;
-    }
-    if (part.length >= searchLower.length - 2) {
-      for (let i = 0; i <= part.length - searchLower.length + 2; i++) {
-        const substring = part.substring(i, i + searchLower.length + 2);
-        const similarity = calculateSimilarity(searchLower, substring);
-        if (similarity > 0.6) {
-          return true;
-        }
-      }
-    }
-  }
-
-  return false;
+  return partial
+    ? 1 - best / query.length
+    : 1 - row[query.length] / Math.max(query.length, text.length);
 }
 
 export function findSimilarHooks(
   searchTerm: string,
-  allHooks: RegistryItem[],
+  allHooks: HookSummary[],
   maxResults: number = 5,
-): RegistryItem[] {
+): HookSummary[] {
+  if (!searchTerm || searchTerm.length > 128) return [];
   const normalizedSearch = searchTerm.toLowerCase();
   const searchWithoutPrefix = normalizedSearch.startsWith("use-")
     ? normalizedSearch.substring(4)
     : normalizedSearch;
-  const results: Array<{ hook: RegistryItem; score: number }> = [];
+  const results: Array<{ hook: HookSummary; score: number }> = [];
 
   for (const hook of allHooks) {
     const hookName = (hook.name || "").toLowerCase();
@@ -604,55 +441,33 @@ export function findSimilarHooks(
       score =
         350 + (searchWithoutPrefix.length / hookWithoutPrefix.length) * 50;
     } else {
-      let bestSimilarity = 0;
-      let bestPartMatch = "";
-
-      const fullSimilarity = calculateSimilarity(
+      let bestSimilarity = calculateSimilarity(
         searchWithoutPrefix,
         hookWithoutPrefix,
       );
-      bestSimilarity = Math.max(bestSimilarity, fullSimilarity);
-
       for (const part of hookPartsWithoutUse) {
-        const partSimilarity = calculateSimilarity(searchWithoutPrefix, part);
-        if (partSimilarity > bestSimilarity) {
-          bestSimilarity = partSimilarity;
-          bestPartMatch = part;
-        }
-
+        if (
+          part === hookWithoutPrefix &&
+          part.length === searchWithoutPrefix.length
+        )
+          continue;
         if (
           part.includes(searchWithoutPrefix) ||
           searchWithoutPrefix.includes(part)
         ) {
-          const matchRatio =
+          const ratio =
             Math.min(part.length, searchWithoutPrefix.length) /
             Math.max(part.length, searchWithoutPrefix.length);
-          const substringScore = 0.7 + matchRatio * 0.3;
-          if (substringScore > bestSimilarity) {
-            bestSimilarity = substringScore;
-            bestPartMatch = part;
-          }
-        }
-
-        if (part.length >= searchWithoutPrefix.length - 3) {
-          for (
-            let i = 0;
-            i <= part.length - searchWithoutPrefix.length + 3;
-            i++
-          ) {
-            const substring = part.substring(
-              i,
-              Math.min(i + searchWithoutPrefix.length + 3, part.length),
-            );
-            const substringSimilarity = calculateSimilarity(
+          bestSimilarity = Math.max(bestSimilarity, 0.7 + ratio * 0.3);
+        } else {
+          bestSimilarity = Math.max(
+            bestSimilarity,
+            calculateSimilarity(
               searchWithoutPrefix,
-              substring,
-            );
-            if (substringSimilarity > bestSimilarity) {
-              bestSimilarity = substringSimilarity;
-              bestPartMatch = part;
-            }
-          }
+              part,
+              part.length > searchWithoutPrefix.length,
+            ),
+          );
         }
       }
 
@@ -678,45 +493,75 @@ export function findSimilarHooks(
     .map((item) => item.hook);
 }
 
+// Only registry package names with optional tags or simple version ranges.
+// Do not pass paths, tarballs, aliases, URLs or options to package managers.
+export function validatePackageSpec(spec: string) {
+  if (
+    spec.length > 256 ||
+    !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@(?:[a-z][a-z0-9._-]*|\*|[~^]?\d[\da-zA-Z.+-]*))?$/.test(
+      spec,
+    ) ||
+    /\.(?:tgz|tar|tar\.gz)$/i.test(spec) ||
+    /^(?:node_modules|favicon\.ico|__proto__|constructor|prototype)(?:@|$)/.test(
+      spec,
+    )
+  ) {
+    throw new Error(
+      "Invalid package specifier. Use a registry package name and optional version.",
+    );
+  }
+}
+
 export async function installDependencies(
   dependencies: string[],
   devDependencies: string[],
   cwd: string,
   packageManager?: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if (dependencies.length === 0 && devDependencies.length === 0) {
-    return;
-  }
-
+  if (!dependencies.length && !devDependencies.length) return;
   const manager = packageManager || (await getPackageManager(cwd));
-  const packageSpecs = [...dependencies, ...devDependencies];
-
-  for (const packageSpec of packageSpecs) {
+  if (!["npm", "pnpm", "bun", "yarn"].includes(manager))
+    throw new Error("Unsupported package manager");
+  for (const spec of [...dependencies, ...devDependencies])
+    validatePackageSpec(spec);
+  const flags = ["--ignore-scripts"];
+  if (manager === "yarn") {
+    // Yarn Classic and modern Yarn have different flags.
+    const lock = path.join(cwd, "yarn.lock");
     if (
-      packageSpec.startsWith("-") ||
-      packageSpec.includes("\0") ||
-      /[\r\n]/.test(packageSpec)
+      (await fs.pathExists(path.join(cwd, ".yarnrc.yml"))) ||
+      ((await inspectPath(cwd, lock)) &&
+        (await fs.readFile(lock, "utf8")).includes("__metadata:")) ||
+      ((await fs.pathExists(path.join(cwd, "package.json"))) &&
+        /^yarn@(?:[2-9]|\d{2,})\./.test(
+          (await readManifest(cwd)).packageManager ?? "",
+        ))
     ) {
-      throw new Error(
-        `Invalid package specifier: ${JSON.stringify(packageSpec)}`,
-      );
+      flags[0] = "--mode=skip-build";
     }
   }
-
-  if (dependencies.length > 0) {
-    await runCommand(manager, ["add", ...dependencies], cwd);
-  }
-
-  if (devDependencies.length > 0) {
-    await runCommand(manager, ["add", "-D", ...devDependencies], cwd);
-  }
+  if (manager === "npm") flags.push("--no-audit");
+  if (dependencies.length)
+    await runCommand(manager, ["add", ...flags, ...dependencies], cwd, signal);
+  if (devDependencies.length)
+    await runCommand(
+      manager,
+      ["add", "-D", ...flags, ...devDependencies],
+      cwd,
+      signal,
+    );
 }
 
 export async function getPackageManager(cwd: string): Promise<string> {
-  if (packageManagerCache.has(cwd)) {
-    return packageManagerCache.get(cwd) as string;
+  const manifest = path.join(cwd, "package.json");
+  if (await inspectPath(cwd, manifest)) {
+    const data = await readManifest(cwd);
+    if (typeof data.packageManager === "string") {
+      const declared = /^(npm|yarn|pnpm|bun)@/.exec(data.packageManager);
+      if (declared) return declared[1];
+    }
   }
-
   let manager = "npm";
 
   if (await fs.pathExists(path.join(cwd, "package-lock.json"))) {
@@ -732,58 +577,62 @@ export async function getPackageManager(cwd: string): Promise<string> {
     manager = "bun";
   }
 
-  packageManagerCache.set(cwd, manager);
   return manager;
 }
 
-export async function runCommand(
+async function runCommand(
   command: string,
   args: string[],
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const { spawn } = require("child_process");
-
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
       stdio: "inherit",
       shell: false,
+      env: {
+        ...process.env,
+        npm_config_ignore_scripts: "true",
+        YARN_ENABLE_SCRIPTS: "false",
+      },
     });
-
-    child.on("close", (code: number) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`Command failed with exit code ${code}`));
-      }
+    const stop = () => child.kill();
+    signal?.addEventListener("abort", stop, { once: true });
+    child.once("close", (code) => {
+      signal?.removeEventListener("abort", stop);
+      if (code === 0) resolve();
+      else reject(new Error(command + " failed with exit code " + code));
     });
-
-    child.on("error", (error: Error) => {
-      reject(error);
-    });
+    child.once("error", reject);
   });
 }
 
+export async function readManifest(cwd: string) {
+  const file = path.join(cwd, "package.json");
+  if (!(await inspectPath(cwd, file)))
+    throw new Error(
+      "No package.json found. Run this command in a project directory.",
+    );
+  const data = await readJson(file);
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw new Error("Invalid package.json");
+  return data as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    packageManager?: string;
+  };
+}
+
 export async function hasNextDependency(cwd: string): Promise<boolean> {
-  const packageJsonPath = path.join(cwd, "package.json");
-
-  if (!(await fileExists(packageJsonPath))) {
-    return false;
-  }
-
-  try {
-    const packageJson = await fs.readJson(packageJsonPath);
-    const allDependencies = {
-      ...packageJson.dependencies,
-      ...packageJson.devDependencies,
-    };
-
-    return "next" in allDependencies;
-  } catch (error) {
-    return false;
-  }
+  const manifest = await readManifest(cwd);
+  return !!(manifest.dependencies?.next || manifest.devDependencies?.next);
 }
 
 export function removeUseClientDirective(content: string): string {
-  return content.replace(/^["']?use client["']?;?\s*\n?/gim, "");
+  return content.replace(
+    /^\uFEFF?[ \t]*(["'])use client\1[ \t]*;?[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/,
+    "",
+  );
 }

@@ -17,6 +17,8 @@ vi.mock("../src/core/utils", async () => {
 
   return {
     ...actual,
+    readManifest: async () => ({}),
+    detectProjectLanguage: async () => "js",
     fetchRegistryIndex: fetchRegistryIndexMock,
     fetchRegistryItem: fetchRegistryItemMock,
     findSimilarHooks: findSimilarHooksMock,
@@ -62,7 +64,7 @@ describe("cli commands", () => {
       overwrite: undefined,
       cwd: "/tmp/project",
       path: "src/hooks",
-      lang: undefined,
+      lang: "js",
     });
     expect(installHookMock).toHaveBeenNthCalledWith(2, {
       hook: "use-toggle",
@@ -70,7 +72,7 @@ describe("cli commands", () => {
       overwrite: undefined,
       cwd: "/tmp/project",
       path: "src/hooks",
-      lang: undefined,
+      lang: "js",
     });
     expect(process.exitCode).toBe(1);
   });
@@ -176,10 +178,7 @@ describe("cli commands", () => {
 
     await handleViewCommand(["use-counter"], { format: "code" });
 
-    const output = consoleLogSpy.mock.calls
-      .flat()
-      .map((value) => String(value))
-      .join("\n");
+    const output = consoleLogSpy.mock.calls.flat().map(String).join("\n");
 
     expect(output).toContain("registry/use-counter.ts [ts]");
     expect(output).toContain("registry/use-counter.js [js]");
@@ -215,5 +214,62 @@ describe("cli commands", () => {
 
     expect(process.exitCode).toBe(1);
     expect(consoleErrorSpy).toHaveBeenCalled();
+  });
+
+  it("keeps signed URLs out of progress and failure logs", async () => {
+    const { handleAddCommand } = await import("../src/cli/commands");
+    installHookMock
+      .mockRejectedValueOnce(new Error("failed"))
+      .mockResolvedValueOnce(undefined);
+    await handleAddCommand(
+      ["https://example.com/test.json?token=secret", "use-test"],
+      { js: true },
+    );
+    expect(
+      [...consoleLogSpy.mock.calls, ...consoleErrorSpy.mock.calls]
+        .flat()
+        .join(" "),
+    ).not.toContain("secret");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("keeps JSON output machine readable for empty lists and pages", async () => {
+    const { handleListCommand, handleSearchCommand } =
+      await import("../src/cli/commands");
+    fetchRegistryIndexMock
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [{ name: "use-abc" }] });
+    await handleListCommand({ format: "json" });
+    await handleSearchCommand({ format: "json", offset: 10 });
+    expect(consoleLogSpy.mock.calls).toEqual([["[]"], ["[]"]]);
+  });
+
+  it("checks pagination before contacting the registry", async () => {
+    const { handleListCommand } = await import("../src/cli/commands");
+    for (const input of [
+      { limit: 0 },
+      { offset: -1 },
+      { limit: "12x" },
+      { offset: "1.5" },
+    ]) {
+      await expect(handleListCommand(input)).rejects.toThrow("Invalid --");
+    }
+    expect(fetchRegistryIndexMock).not.toHaveBeenCalled();
+  });
+
+  it("neutralizes terminal controls in previews without changing JSON", async () => {
+    const { handleViewCommand } = await import("../src/cli/commands");
+    const content = "text\x1b[2J";
+    const item = {
+      name: "use-test",
+      type: "registry:hook",
+      files: [{ path: "test.js", content, type: "registry:hook" }],
+    };
+    fetchRegistryItemMock.mockResolvedValue(item);
+    await handleViewCommand(["use-test"], {});
+    expect(consoleLogSpy.mock.calls.flat().join(" ")).not.toContain("\x1b[2J");
+    consoleLogSpy.mockClear();
+    await handleViewCommand(["use-test"], { format: "json" });
+    expect(JSON.parse(String(consoleLogSpy.mock.calls[0][0]))).toEqual(item);
   });
 });

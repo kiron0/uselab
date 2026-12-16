@@ -1,7 +1,7 @@
 import fs from "fs-extra";
 import os from "os";
 import path from "path";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 function runNodeCli(args: string[], cwd: string): void {
@@ -118,4 +118,33 @@ describe("compiled cli", () => {
       ),
     ).resolves.toBe(false);
   }, 30000);
+
+  it("continues a batch after a failure, exits nonzero, and keeps stderr separate", async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "uselab-dist-cli-"));
+    await fs.writeJson(path.join(tempDir, "package.json"), { name: "fixture" });
+    await fs.writeJson(path.join(tempDir, "valid.json"), {
+      name: "use-valid",
+      type: "registry:hook",
+      files: [
+        { type: "registry:hook", path: "valid.js", content: "export {}" },
+      ],
+    });
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(process.cwd(), "dist/index.js"),
+        "add",
+        "./missing.json",
+        "./valid.json",
+        "--yes",
+      ],
+      { cwd: tempDir, encoding: "utf8" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Hook file not found");
+    expect(result.stdout).toContain("Successfully installed: 1");
+    expect(
+      await fs.readFile(path.join(tempDir, "hooks/valid.js"), "utf8"),
+    ).toBe("export {}");
+  });
 });

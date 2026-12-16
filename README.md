@@ -7,7 +7,7 @@ A simple CLI for adding UseKit hooks to React projects.
 
 ## Installation
 
-Requires Node.js 20 or newer.
+Requires Node.js 22.18 or later in the 22.x line, or Node.js 24.11 or newer.
 
 ```bash
 npm install -g uselab
@@ -18,6 +18,10 @@ Or run it directly:
 ```bash
 npx uselab@latest --help
 ```
+
+## Upgrading from 1.x
+
+Check your Node version before upgrading. In unattended installs, add `--overwrite` only when you intend to replace changed files. Move external or symlinked output paths into the project and use direct HTTPS addresses for remote hooks. Check the [installation safeguards](#installing-safely) if a package needs install scripts.
 
 ## Quick Start
 
@@ -77,6 +81,26 @@ Build registry files:
 npx uselab@latest build --registry registry.json --output dist
 ```
 
+### Automation
+
+Use JSON output for scripts. An empty list or search returns an empty array.
+
+```bash
+npx uselab@latest list --format json --skip-limit
+npx uselab@latest search battery --format json
+npx uselab@latest view use-battery --format json
+```
+
+Use `--yes` to approve package installation without prompting. **Replacing changed files requires separate approval** with `--overwrite` or an interactive confirmation. This includes files shared by multiple hooks. Identical files are left alone. A failed hook sets a nonzero exit status and the batch continues.
+
+### Installing safely
+
+- Review hook code and packages before using them. Installing a hook adds executable source to your project. A valid manifest cannot establish that the code is trustworthy.
+- Use a registry name, a local JSON file or a direct HTTPS URL without embedded credentials or redirects. Avoid putting secrets in command arguments, which can appear in shell history. Registry dependencies are fetched by name from UseKit.
+- The CLI accepts registry package names with optional tags or simple versions such as `react@^19.0.0`. It asks the detected package manager to skip installation scripts. Some dependencies may need a separate, reviewed build step.
+- Hook destinations must be project subdirectories. Registry builds read JavaScript and TypeScript source files inside the project. Symlinks are rejected along build and install paths. Registry responses and hook manifests are limited to 4 MiB, with 1 MiB per installed source file.
+- On failure, the CLI attempts to restore changed hook files and the local manifest and lockfiles for the selected package manager. Package caches, `node_modules` and parent workspace files may still change.
+
 ## How It Works
 
 - `uselab` installs hooks into your project.
@@ -98,6 +122,10 @@ By default, hooks go to:
 
 - `src/hooks/` if your project has a `src` folder
 - `hooks/` otherwise
+
+## Development
+
+Install the locked dependencies with `bun install --frozen-lockfile`. Run `bun run check` for type checks, tests and a compiled CLI smoke test. Use `bun audit` to check dependency advisories and `npm pack --dry-run` to inspect the publishable files.
 
 ## Documentation
 

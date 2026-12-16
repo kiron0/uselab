@@ -30,6 +30,7 @@ describe("utils", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     await fs.remove(tempDir);
   });
 
@@ -357,10 +358,9 @@ export const useCounter = () => 1;
 
   it("caches the registry index after the first fetch", async () => {
     vi.resetModules();
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ items: [{ name: "use-counter" }] }),
-    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(Response.json({ items: [{ name: "use-counter" }] }));
     vi.stubGlobal("fetch", fetchMock);
 
     const { fetchRegistryIndex } = await import("../src/core/utils");
@@ -372,5 +372,52 @@ export const useCounter = () => 1;
       items: [{ name: "use-counter" }],
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("only removes a leading directive and preserves template text", () => {
+    const text = "export const x = `\n'use client';\n`;\n";
+    expect(removeUseClientDirective(text)).toBe(text);
+    expect(removeUseClientDirective("'use client';\r\n" + text)).toBe(text);
+    expect(removeUseClientDirective('"use client" + value')).toBe(
+      '"use client" + value',
+    );
+  });
+
+  it("rejects hidden, absolute, traversing and non-source hook targets", () => {
+    for (const target of [
+      ".env",
+      "package.json",
+      "/absolute.ts",
+      "C:\\out.js",
+      "a/../ok.js",
+      "node_modules/m/index.js",
+      ".git/change.ts",
+      "hooks/a.js:alternate.ts",
+    ]) {
+      expect(() => resolveHookInstallPath(tempDir, "ok.ts", target)).toThrow(
+        "Invalid hook target",
+      );
+    }
+  });
+
+  it("keeps configured hook roots in the project", async () => {
+    for (const hooks of [
+      ".",
+      "../other",
+      ".git/hooks",
+      "node_modules/pkg",
+      "",
+    ]) {
+      await fs.writeJson(path.join(tempDir, "uselab.json"), { hooks });
+      await expect(getHooksDir(tempDir)).rejects.toThrow("Invalid");
+    }
+  });
+
+  it("prefers the declared package manager over stale lockfiles", async () => {
+    await fs.writeJson(path.join(tempDir, "package.json"), {
+      packageManager: "bun@1.4.5",
+    });
+    await fs.writeFile(path.join(tempDir, "yarn.lock"), "");
+    expect(await getPackageManager(tempDir)).toBe("bun");
   });
 });

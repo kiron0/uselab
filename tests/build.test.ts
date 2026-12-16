@@ -374,7 +374,7 @@ describe("buildRegistry", () => {
           output: "dist",
           cwd: tempDir,
         }),
-      ).rejects.toThrow("Symlink resolves outside");
+      ).rejects.toThrow("Refusing symbolic link");
     } finally {
       await fs.remove(outsidePath);
     }
@@ -427,6 +427,70 @@ describe("buildRegistry", () => {
       }),
     ).rejects.toThrow(
       `File not found: ${path.join(tempDir, "src/hooks/use-counter.ts")}`,
+    );
+  });
+
+  async function writeFixture(source: string) {
+    await fs.writeJson(path.join(tempDir, "registry.json"), {
+      name: "fixture",
+      homepage: "https://example.com",
+      items: [
+        {
+          name: "use-fixture",
+          type: "registry:hook",
+          files: [{ type: "registry:hook", path: source }],
+        },
+      ],
+    });
+    return { cwd: tempDir, registry: "registry.json", output: "dist" };
+  }
+
+  it("preserves template whitespace and rewrites relative imports for generated JSX", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const options = await writeFixture("fixture.ts");
+    await fs.writeFile(
+      path.join(tempDir, "fixture.ts"),
+      'import { Box } from "./box.tsx";\nimport { Model } from "./types.ts";\nexport const text: Model = `a\n\n\nb`;\nexport {Box};\n',
+    );
+    await buildRegistry(options);
+    const output = await fs.readJson(
+      path.join(tempDir, "dist/use-fixture.json"),
+    );
+    const code = output.files[0].variants.js.content;
+    expect(code).toContain("a\n\n\nb");
+    expect(code).toContain("./box.jsx");
+    expect(code).not.toContain("types.ts");
+  });
+
+  it("refuses to embed hidden project configuration", async () => {
+    const options = await writeFixture(".env");
+    await fs.writeFile(path.join(tempDir, ".env"), "PRIVATE=secret");
+    await expect(buildRegistry(options)).rejects.toThrow("Invalid source path");
+    expect(
+      await fs.pathExists(path.join(tempDir, "dist/use-fixture.json")),
+    ).toBe(false);
+  });
+
+  it("does not follow symlinks in output paths", async () => {
+    const options = await writeFixture("fixture.js");
+    const outside = path.join(tempDir, "other.json");
+    await fs.writeFile(outside, "original");
+    await fs.writeFile(path.join(tempDir, "fixture.js"), "export {}");
+    await fs.ensureDir(path.join(tempDir, "dist"));
+    await fs.symlink(outside, path.join(tempDir, "dist/use-fixture.json"));
+    await expect(buildRegistry(options)).rejects.toThrow("symbolic link");
+    expect(await fs.readFile(outside, "utf8")).toBe("original");
+  });
+
+  it("reports syntax error locations without copying source into logs", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const options = await writeFixture("fixture.ts");
+    await fs.writeFile(
+      path.join(tempDir, "fixture.ts"),
+      'const key = "private";\nexport const X = ;',
+    );
+    await expect(buildRegistry(options)).rejects.toThrow(
+      /^Failed to transpile TypeScript file fixture\.ts at line 2, column \d+$/,
     );
   });
 });
