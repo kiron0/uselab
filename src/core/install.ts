@@ -49,6 +49,7 @@ async function loadRegistryHook(name: string) {
             name +
             "' not found." +
             (similar.length ? " Did you mean " + similar.join(", ") + "?" : ""),
+          { cause: error },
         );
       }
       if (

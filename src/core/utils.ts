@@ -215,10 +215,14 @@ export async function readHookFromLocalPath(
     return parseHook(await readJson(resolvedPath));
   } catch (error: unknown) {
     if (error instanceof SyntaxError) {
-      throw new Error(`Invalid JSON in hook file: ${error.message}`);
+      throw new Error(`Invalid JSON in hook file: ${error.message}`, {
+        cause: error,
+      });
     }
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to read hook from local path: ${message}`);
+    throw new Error(`Failed to read hook from local path: ${message}`, {
+      cause: error,
+    });
   }
 }
 
@@ -308,7 +312,9 @@ export async function detectProjectLanguage(
       if ("typescript" in allDependencies) {
         return "ts";
       }
-    } catch {}
+    } catch {
+      // Package metadata is only a fallback for language detection.
+    }
   }
 
   return "js";

@@ -96,6 +96,7 @@ function transpileTypeScriptToJavaScript(
     const position = loc
       ? " at line " + loc.line + ", column " + (loc.column + 1)
       : "";
+    // eslint-disable-next-line preserve-caught-error -- Babel errors can contain private source code.
     throw new Error(
       "Failed to transpile TypeScript file " + filePath + position,
     );

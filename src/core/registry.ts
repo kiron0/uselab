@@ -146,7 +146,9 @@ export function createRegistryClient({
         previous = Object.hasOwn(manifest, "issuedAt")
           ? parseManifest(manifest)
           : parseGithubRelease(manifest);
-      } catch {}
+      } catch {
+        // Treat a corrupt manifest as a cache miss.
+      }
     }
     if (offline) {
       if (previous) return previous;

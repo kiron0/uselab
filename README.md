@@ -154,7 +154,15 @@ By default, hooks go to:
 
 ## Development
 
-Install the locked dependencies with `bun install --frozen-lockfile`. Run `bun run check` for type checks, tests and a compiled CLI smoke test. Use `bun audit` to check dependency advisories and `npm pack --dry-run` to inspect the publishable files. The npm `prepublishOnly` script runs the checks again before publishing.
+Install the locked dependencies with `bun install --frozen-lockfile`.
+
+- `bun run lint` checks TypeScript source, tests and `eslint.config.mts`. Warnings fail the check.
+- `bun run lint:fix` applies available ESLint fixes.
+- `bun run check` runs linting, TypeScript checks and tests, including the compiled CLI smoke test.
+
+ESLint uses Babel to parse TypeScript. The TypeScript compiler checks undefined names and unused declarations. Prettier handles formatting.
+
+Use `bun audit` to check dependency advisories and `npm pack --dry-run` to inspect the publishable files. The npm `prepublishOnly` script runs the checks again before publishing.
 
 ## Documentation
 

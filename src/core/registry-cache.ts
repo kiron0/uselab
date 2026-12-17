@@ -58,6 +58,8 @@ export class RegistryCache {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         await writeAtomic(this.directory, file, bytes, true, 0o600);
       }
-    } catch {}
+    } catch {
+      // The verified download remains usable when the cache is read-only.
+    }
   }
 }

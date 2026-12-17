@@ -12,8 +12,10 @@
     "build": "esbuild src/index.ts --bundle --platform=node --target=node22.18 --format=cjs --packages=external --minify --outfile=dist/index.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test",
-    "format": "prettier --write \"**/*.{ts,tsx,js,json,css,mjs}\"",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "npm run lint -- --fix",
+    "check": "npm run lint && npm run typecheck && npm test",
+    "format": "prettier --write \"**/*.{ts,tsx,mts,cts,json,css}\"",
     "prepack": "npm run build",
     "prepublishOnly": "npm run check"
   },
@@ -43,9 +45,14 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@babel/eslint-parser": "^8.1.8",
+    "@eslint/js": "^10.0.1",
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "jiti": "^2.7.0",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
