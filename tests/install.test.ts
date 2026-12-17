@@ -619,6 +619,36 @@ describe("installHook", () => {
     );
   });
 
+  it("preserves intervening edits to new and overwritten hook files on rollback", async () => {
+    const run = await fixture({
+      ...main,
+      files: [...main.files, ...shared.files],
+      dependencies: ["react"],
+    });
+    const targets = ["use-root.js", "use-shared.js"].map((name) =>
+      path.join(tempDir, "hooks", name),
+    );
+    await fs.outputFile(targets[0], "before");
+    installDependenciesMock.mockImplementationOnce(async () => {
+      for (const target of targets) await fs.writeFile(target, "edited");
+      throw new Error("install failed");
+    });
+    await expect(run(true)).rejects.toThrow("install failed");
+    for (const target of targets)
+      expect(await fs.readFile(target, "utf8")).toBe("edited");
+    expect(getConsoleOutput(consoleErrorSpy)).toContain("Skipped rollback");
+  });
+
+  it("applies the source size limit before stripping directives", async () => {
+    const content = '"use client";\n' + "\n".repeat(1024 * 1024);
+    const run = await fixture({
+      ...main,
+      files: [{ ...main.files[0], content }],
+    });
+    await expect(run()).rejects.toThrow("installation limits");
+    expect(await fs.pathExists(path.join(tempDir, "hooks"))).toBe(false);
+  });
+
   it("stops before package managers and file changes in offline mode", async () => {
     const run = await fixture({ ...main, dependencies: ["react"] });
     vi.stubEnv("USELAB_OFFLINE", "1");

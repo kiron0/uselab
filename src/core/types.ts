@@ -3,7 +3,7 @@ import { z } from "zod";
 const label = z
   .string()
   .max(4096)
-  .regex(/^[^\p{Cc}\p{Cf}]*$/u);
+  .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u);
 const filePath = label.min(1).max(1024);
 const hookName = z
   .string()
@@ -66,7 +66,27 @@ export type HookSummary = z.infer<typeof registryIndexSchema>["items"][number];
 export const registrySchema = z.object({
   name: z.string(),
   homepage: z.string(),
-  items: z.array(registryItemSchema).max(10000),
+  // Stop at the first invalid item instead of retaining errors for every
+  // nested file and dependency in a malformed build.
+  items: z
+    .array(z.unknown())
+    .max(10000)
+    .transform((items, ctx) => {
+      const parsed: RegistryItem[] = [];
+      for (const [index, item] of items.entries()) {
+        const result = registryItemSchema.safeParse(item);
+        if (!result.success) {
+          ctx.addIssue({
+            code: "custom",
+            path: [index, ...result.error.issues[0].path],
+            message: "Invalid registry item",
+          });
+          return z.NEVER;
+        }
+        parsed.push(result.data);
+      }
+      return parsed;
+    }),
 });
 
 export type RegistryItem = z.infer<typeof registryItemSchema>;

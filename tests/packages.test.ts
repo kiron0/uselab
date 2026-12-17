@@ -6,12 +6,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installDependencies } from "../src/core/utils";
 
 const spawn = vi.hoisted(() => vi.fn());
-vi.mock("cross-spawn", () => ({ default: spawn }));
+vi.mock("cross-spawn", () => ({ spawn }));
 
 describe("package manager boundaries", () => {
+  const managers = ["bun", "npm", "pnpm", "yarn"];
+  let root: string;
   let cwd: string;
+  function executable(name: string) {
+    return process.platform === "win32"
+      ? path.join(root, "bin", name + ".cmd")
+      : name;
+  }
   beforeEach(async () => {
-    cwd = await fs.mkdtemp(path.join(os.tmpdir(), "uselab-package-"));
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "uselab-package-"));
+    cwd = path.join(root, "project");
+    await fs.ensureDir(cwd);
+    vi.stubEnv("PATH", path.join(root, "bin"));
+    if (process.platform === "win32")
+      for (const name of managers) await fs.outputFile(executable(name), "");
     spawn.mockReset().mockImplementation(() => {
       const child = new EventEmitter();
       queueMicrotask(() => child.emit("close", 0));
@@ -19,7 +31,30 @@ describe("package manager boundaries", () => {
     });
   });
   afterEach(async () => {
-    await fs.remove(cwd);
+    vi.unstubAllEnvs();
+    await fs.remove(root);
+  });
+
+  it("keeps unrelated secrets, global flags and project binaries out of child processes", async () => {
+    const local = path.join(cwd, "node_modules", ".bin");
+    vi.stubEnv("PATH", [local, ".", "", process.env.PATH].join(path.delimiter));
+    vi.stubEnv("DATABASE_URL", "private");
+    vi.stubEnv("AWS_SECRET_ACCESS_KEY", "private");
+    vi.stubEnv("npm_config_global", "true");
+    vi.stubEnv("NODE_OPTIONS", "--trace-warnings");
+    vi.stubEnv("NPM_TOKEN", "registry-auth");
+    await installDependencies(["react"], [], cwd, "npm");
+    const env = spawn.mock.calls[0][2].env;
+    expect(env.PATH.split(path.delimiter)).not.toContain(local);
+    expect(env.PATH.split(path.delimiter).every(path.isAbsolute)).toBe(true);
+    for (const key of [
+      "DATABASE_URL",
+      "AWS_SECRET_ACCESS_KEY",
+      "npm_config_global",
+      "NODE_OPTIONS",
+    ])
+      expect(env).not.toHaveProperty(key);
+    expect(env.NPM_TOKEN).toBe("registry-auth");
   });
 
   it("validates both dependency lists before starting either command", async () => {
@@ -41,7 +76,7 @@ describe("package manager boundaries", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it.each(["bun", "npm", "pnpm", "yarn"])(
+  it.each(managers)(
     "disables scripts for %s and passes package names as arguments",
     async (manager) => {
       await installDependencies(["react@^19"], ["@types/react"], cwd, manager);
@@ -51,13 +86,13 @@ describe("package manager boundaries", () => {
           : ["--ignore-scripts"];
       expect(spawn).toHaveBeenNthCalledWith(
         1,
-        manager,
+        executable(manager),
         ["add", ...flags, "react@^19"],
         expect.objectContaining({ cwd, shell: false }),
       );
       expect(spawn).toHaveBeenNthCalledWith(
         2,
-        manager,
+        executable(manager),
         ["add", "-D", ...flags, "@types/react"],
         expect.objectContaining({ cwd, shell: false }),
       );
@@ -70,7 +105,7 @@ describe("package manager boundaries", () => {
     });
     await installDependencies(["react"], [], cwd);
     expect(spawn).toHaveBeenCalledWith(
-      "yarn",
+      executable("yarn"),
       ["add", "--mode=skip-build", "react"],
       expect.anything(),
     );

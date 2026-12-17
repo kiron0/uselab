@@ -216,6 +216,28 @@ describe("cli commands", () => {
     expect(consoleErrorSpy).toHaveBeenCalled();
   });
 
+  it("streams large multi-hook JSON without breaking array delimiters on failures", async () => {
+    const { handleViewCommand } = await import("../src/cli/commands");
+    const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const item = {
+      name: "use-large",
+      files: [{ content: "a".repeat(300000) }],
+    };
+    fetchRegistryItemMock
+      .mockResolvedValueOnce(item)
+      .mockRejectedValueOnce(new Error("missing"))
+      .mockResolvedValueOnce(item);
+    await handleViewCommand(["use-large", "use-missing", "use-large"], {
+      format: "json",
+    });
+    const json =
+      write.mock.calls.map(([chunk]) => chunk).join("") +
+      consoleLogSpy.mock.calls[0][0];
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(json)).toEqual([item, item]);
+    expect(process.exitCode).toBe(1);
+  });
+
   it("keeps signed URLs out of progress and failure logs", async () => {
     const { handleAddCommand } = await import("../src/cli/commands");
     installHookMock

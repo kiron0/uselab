@@ -1,12 +1,16 @@
 import os from "node:os";
+import { opendir } from "node:fs/promises";
 import path from "node:path";
 import fs from "fs-extra";
 import { createInterface } from "node:readline/promises";
-import spawn from "cross-spawn";
+import { spawn } from "cross-spawn";
 import {
   assertWithin,
   inspectPath,
+  isUnsafePathPart,
+  MAX_FILE_BYTES,
   readJson,
+  readText,
   validateSourceName,
   writeAtomic,
 } from "./files";
@@ -82,16 +86,7 @@ export async function getHooksDir(
       ((await fs.pathExists(path.join(cwd, "src"))) ? "src/hooks" : "hooks"),
   );
   const relative = assertWithin(cwd, target, "hooks directory");
-  if (
-    relative
-      .split(path.sep)
-      .some(
-        (part) =>
-          part.startsWith(".") ||
-          /^node_modules$/i.test(part) ||
-          /[\p{Cc}\p{Cf}]/u.test(part),
-      )
-  ) {
+  if (relative.split(path.sep).some(isUnsafePathPart)) {
     throw new Error("Invalid hooks directory");
   }
   await inspectPath(cwd, target, true);
@@ -136,7 +131,8 @@ export function validateHookName(hookName: string): boolean {
 
 export function formatHookName(hookName: string): string {
   return hookName
-    .replace(/([a-z])([A-Z])/g, "$1-$2")
+    .replace(/(?<=[A-Z])(?=[A-Z][a-z])/g, "-")
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
     .replace(/[\s_]+/g, "-")
     .toLowerCase();
 }
@@ -245,12 +241,10 @@ async function detectSourceLanguage(
 
   while (pending.length > 0 && scanned < MAX_SCAN_ENTRIES) {
     const currentPath = pending.pop()!;
-    const entries = await fs
-      .readdir(currentPath, { withFileTypes: true })
-      .catch(() => []);
-    scanned += entries.length;
-
-    for (const entry of entries) {
+    const entries = await opendir(currentPath).catch(() => undefined);
+    if (!entries) continue;
+    for await (const entry of entries) {
+      if (++scanned > MAX_SCAN_ENTRIES) break;
       if (entry.isDirectory()) {
         if (IGNORE_SCAN_DIRS.has(entry.name)) {
           continue;
@@ -260,22 +254,11 @@ async function detectSourceLanguage(
       } else if (entry.isFile()) {
         const fileName = entry.name;
 
-        if (
-          fileName.endsWith(".ts") ||
-          fileName.endsWith(".tsx") ||
-          fileName.endsWith(".mts") ||
-          fileName.endsWith(".cts") ||
-          fileName.endsWith(".d.ts")
-        ) {
+        if (/\.(?:tsx?|[mc]ts)$/.test(fileName)) {
           return "ts";
         }
 
-        if (
-          fileName.endsWith(".js") ||
-          fileName.endsWith(".jsx") ||
-          fileName.endsWith(".mjs") ||
-          fileName.endsWith(".cjs")
-        ) {
+        if (/\.(?:jsx?|[mc]js)$/.test(fileName)) {
           foundJavaScript = true;
         }
       }
@@ -522,6 +505,8 @@ export async function installDependencies(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!dependencies.length && !devDependencies.length) return;
+  if (process.env.USELAB_OFFLINE === "1")
+    throw new Error("Cannot install package dependencies offline");
   const manager = packageManager || (await getPackageManager(cwd));
   if (!["npm", "pnpm", "bun", "yarn"].includes(manager))
     throw new Error("Unsupported package manager");
@@ -533,7 +518,7 @@ export async function installDependencies(
     if (
       (await fs.pathExists(path.join(cwd, ".yarnrc.yml"))) ||
       ((await inspectPath(cwd, lock)) &&
-        (await fs.readFile(lock, "utf8")).includes("__metadata:")) ||
+        (await readText(lock, 32 * MAX_FILE_BYTES)).includes("__metadata:")) ||
       ((await fs.pathExists(path.join(cwd, "package.json"))) &&
         /^yarn@(?:[2-9]|\d{2,})\./.test(
           (await readManifest(cwd)).packageManager ?? "",
@@ -581,32 +566,89 @@ export async function getPackageManager(cwd: string): Promise<string> {
   return manager;
 }
 
+// Forward the operating system, package registry, and toolchain settings
+// needed for installation without copying application secrets into children.
+const packageEnvironmentKeys = new Set(
+  `HOME USER USERNAME USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA
+   SYSTEMROOT WINDIR COMSPEC PATHEXT SHELL TEMP TMP TMPDIR LANG LC_ALL LC_CTYPE
+   TERM NO_COLOR FORCE_COLOR CI XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
+   HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR
+   NODE_EXTRA_CA_CERTS NODE_AUTH_TOKEN NPM_TOKEN NPM_CONFIG_REGISTRY
+   NPM_CONFIG_USERCONFIG NPM_CONFIG_GLOBALCONFIG NPM_CONFIG_CACHE NPM_CONFIG_CAFILE
+   NPM_CONFIG_PROXY NPM_CONFIG_HTTPS_PROXY NPM_CONFIG_NOPROXY NPM_CONFIG_STRICT_SSL
+   YARN_NPM_REGISTRY_SERVER YARN_NPM_AUTH_TOKEN PNPM_HOME COREPACK_HOME
+   BUN_INSTALL BUN_INSTALL_CACHE_DIR VOLTA_HOME NVM_DIR`.split(/\s+/),
+);
+
+// npm exec and package scripts prepend project binaries to PATH. A package
+// installed by the first add must not choose the executable for the next one.
+function packageEnvironment(cwd: string) {
+  const directories = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .filter((entry) => {
+      if (!path.isAbsolute(entry)) return false;
+      const dir = path.resolve(entry);
+      const relative = path.relative(cwd, dir);
+      return (
+        (path.isAbsolute(relative) || relative.split(path.sep)[0] === "..") &&
+        !/(?:^|[\\/])node_modules[\\/]\.bin$/i.test(dir)
+      );
+    });
+  if (!directories.length)
+    throw new Error("No external package manager path available");
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (packageEnvironmentKeys.has(key.toUpperCase())) env[key] = value;
+  }
+  env.PATH = directories.join(path.delimiter);
+  env.npm_config_ignore_scripts = "true";
+  env.YARN_ENABLE_SCRIPTS = "false";
+  return env;
+}
+
+async function managerExecutable(command: string, env: NodeJS.ProcessEnv) {
+  if (process.platform !== "win32") return command;
+  // On Windows, a bare name would also be resolved in the working directory.
+  for (const dir of env.PATH!.split(path.delimiter)) {
+    for (const extension of [".exe", ".cmd", ".bat"]) {
+      const file = path.join(dir, command + extension);
+      if ((await fs.stat(file).catch(() => undefined))?.isFile()) return file;
+    }
+  }
+  throw new Error("Package manager not found on PATH: " + command);
+}
+
 async function runCommand(
   command: string,
   args: string[],
   cwd: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const env = packageEnvironment(cwd);
+  const executable = await managerExecutable(command, env);
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(executable, args, {
       cwd,
       stdio: "inherit",
       shell: false,
-      env: {
-        ...process.env,
-        npm_config_ignore_scripts: "true",
-        YARN_ENABLE_SCRIPTS: "false",
-      },
+      env,
     });
-    const stop = () => child.kill();
+    let timer: NodeJS.Timeout | undefined;
+    const stop = () => {
+      child.kill();
+      timer = setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+    };
     signal?.addEventListener("abort", stop, { once: true });
     child.once("close", (code) => {
+      clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
-      if (code === 0) resolve();
+      if (signal?.aborted) reject(signal.reason);
+      else if (code === 0) resolve();
       else reject(new Error(command + " failed with exit code " + code));
     });
     child.once("error", (error) => {
+      clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
       reject(error);
     });
@@ -636,7 +678,7 @@ export async function hasNextDependency(cwd: string): Promise<boolean> {
 
 export function removeUseClientDirective(content: string): string {
   return content.replace(
-    /^\uFEFF?[ \t]*(["'])use client\1[ \t]*;?[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/,
+    /^\uFEFF?[ \t]*(["'])use client\1[ \t]*(?:;[ \t]*)?(?:\r?\n|$)(?:[ \t]*\r?\n)*/,
     "",
   );
 }

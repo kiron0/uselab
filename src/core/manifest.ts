@@ -6,18 +6,23 @@ const commit = z.string().regex(/^[a-f0-9]{40}$/);
 const checksums = z.strictObject({
   version: z.literal(1),
   index: digest,
+  // Reject oversized objects before creating validation issues for every key.
   hooks: z
-    .record(
-      z
-        .string()
-        .max(128)
-        .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-      digest,
-    )
-    .refine((hooks) => {
-      const count = Object.keys(hooks).length;
-      return count > 0 && count <= 10000;
-    }),
+    .custom<Record<string, unknown>>((value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        return false;
+      const count = Object.keys(value).length;
+      return count > 0 && count <= 10000 && !Object.hasOwn(value, "__proto__");
+    })
+    .pipe(
+      z.record(
+        z
+          .string()
+          .max(128)
+          .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+        digest,
+      ),
+    ),
 });
 const release = checksums.extend({
   commit,

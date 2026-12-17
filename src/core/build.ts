@@ -2,11 +2,13 @@ import { transformSync, type PluginObject } from "@babel/core";
 import presetTypeScript from "@babel/preset-typescript";
 import chalk from "chalk";
 import {
+  assertWithin,
   inspectPath,
+  isUnsafePathPart,
   readJson,
   readText,
   validateSourceName,
-  writeAtomic,
+  stageFile,
   MAX_JSON_BYTES,
   MAX_FILE_BYTES,
 } from "./files";
@@ -27,14 +29,28 @@ function toJavaScriptPath(filePath: string): string {
 
 async function readSource(cwd: string, source: string) {
   validateSourceName(source, "source path");
-  const file = path.resolve(cwd, source);
-  if (!(await inspectPath(cwd, file)))
-    throw new Error("File not found: " + file);
-  return readText(file);
+  const file = path.resolve(cwd, source.replace(/\\/g, "/"));
+  const stat = await inspectPath(cwd, file);
+  if (!stat) throw new Error("File not found: " + file);
+  if (stat.nlink !== 1)
+    throw new Error("Refusing hard-linked build source: " + file);
+  return readText(file, MAX_FILE_BYTES, stat);
 }
 
 const rewriteImports: PluginObject = {
   visitor: {
+    CallExpression({ node, scope }) {
+      const arg = node.arguments[0];
+      if (
+        node.callee.type === "Identifier" &&
+        node.callee.name === "require" &&
+        !scope.hasBinding("require") &&
+        arg?.type === "StringLiteral" &&
+        /^\.\.?\//.test(arg.value)
+      ) {
+        arg.value = toJavaScriptPath(arg.value);
+      }
+    },
     StringLiteral({ node, key, parentPath }) {
       if (
         key === "source" &&
@@ -112,6 +128,14 @@ async function buildRegistryFile(
         };
   validateSourceName(js.path, "JavaScript variant path");
   if (js.target) validateSourceName(js.target, "hook target path");
+  if (
+    ![js.path, js.target].every(
+      (name) => !name || /\.(?:jsx?|[mc]js)$/.test(name),
+    )
+  )
+    throw new Error(
+      "Expected a JavaScript variant with a JavaScript extension",
+    );
   const generated = transpileTypeScriptToJavaScript(content, source.path);
   if (Buffer.byteLength(generated) > MAX_FILE_BYTES)
     throw new Error("Generated JavaScript exceeds file size limit");
@@ -149,7 +173,12 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
     return;
   }
 
-  if (outputPath !== cwd) await inspectPath(cwd, outputPath, true);
+  if (outputPath !== cwd) {
+    const relative = assertWithin(cwd, outputPath, "output directory");
+    if (relative.split(path.sep).some(isUnsafePathPart))
+      throw new Error("Invalid output directory");
+    await inspectPath(cwd, outputPath, true);
+  }
   const names = new Set<string>();
   for (const item of registry.items) {
     if (
@@ -168,54 +197,80 @@ export async function buildRegistry(options: BuildOptions): Promise<void> {
       validatePackageSpec(spec);
     const out = path.join(outputPath, item.name + ".json");
     if (
-      [
-        registryPath,
-        path.join(cwd, "package.json"),
-        path.join(cwd, "uselab.json"),
-      ].some((file) => file.toLowerCase() === out.toLowerCase())
+      registryPath.toLowerCase() === out.toLowerCase() ||
+      /^(?:package|package-lock|npm-shrinkwrap|uselab|tsconfig|jsconfig)$/.test(
+        item.name,
+      )
     )
       throw new Error("Output would replace project metadata");
-    await inspectPath(cwd, out);
+    if (isUnsafePathPart(item.name))
+      throw new Error("Invalid registry item name");
   }
 
   console.log(chalk.blue("Building " + registry.items.length + " hooks..."));
-  let builtCount = 0;
-  for (const item of registry.items) {
-    if (!item.files || item.files.length === 0) {
-      console.log(chalk.yellow(`Skipping ${item.name}: no files`));
-      continue;
+  // Finish validating and transpiling every source before publishing any file.
+  const staged: Array<
+    Awaited<ReturnType<typeof stageFile>> & { name: string }
+  > = [];
+  try {
+    for (const item of registry.items) {
+      if (!item.files || item.files.length === 0) {
+        console.log(chalk.yellow(`Skipping ${item.name}: no files`));
+        continue;
+      }
+
+      const filesWithContent: RegistryItemFile[] = [];
+      let bytes = 0;
+      for (const file of item.files) {
+        const built = await buildRegistryFile(file, cwd);
+        bytes += Buffer.byteLength(JSON.stringify(built));
+        if (bytes > MAX_JSON_BYTES) throw new Error("Built hook exceeds 4 MiB");
+        filesWithContent.push(built);
+      }
+
+      const hookJson: RegistryItem & { $schema?: string } = {
+        $schema: "https://usekit.vercel.app/schema/registry-item.json",
+        name: item.name,
+        type: item.type,
+        title: item.title,
+        description: item.description,
+        dependencies: item.dependencies,
+        devDependencies: item.devDependencies,
+        registryDependencies: item.registryDependencies,
+        files: filesWithContent,
+      };
+
+      const hookOutputPath = path.join(outputPath, `${item.name}.json`);
+      const json = JSON.stringify(hookJson, null, 2) + "\n";
+      if (Buffer.byteLength(json) > MAX_JSON_BYTES)
+        throw new Error("Built hook exceeds 4 MiB");
+      const existing = await inspectPath(cwd, hookOutputPath);
+      if (existing) {
+        const previous = await readJson(hookOutputPath);
+        if (
+          !previous ||
+          typeof previous !== "object" ||
+          !("name" in previous) ||
+          previous.name !== item.name ||
+          !("files" in previous) ||
+          !Array.isArray(previous.files) ||
+          !("type" in previous) ||
+          previous.type !== item.type
+        )
+          throw new Error(
+            "Refusing to replace unrelated file: " + hookOutputPath,
+          );
+      }
+      const file = await stageFile(cwd, hookOutputPath, json, existing);
+      staged.push({ name: item.name, ...file });
     }
-
-    const filesWithContent: RegistryItemFile[] = [];
-    let bytes = 0;
-    for (const file of item.files) {
-      const built = await buildRegistryFile(file, cwd);
-      bytes += Buffer.byteLength(JSON.stringify(built));
-      if (bytes > MAX_JSON_BYTES) throw new Error("Built hook exceeds 4 MiB");
-      filesWithContent.push(built);
+    for (const file of staged) {
+      await file.commit();
+      console.log(chalk.green(`✓ Built ${file.name}`));
     }
-
-    const hookJson: RegistryItem & { $schema?: string } = {
-      $schema: "https://usekit.vercel.app/schema/registry-item.json",
-      name: item.name,
-      type: item.type,
-      title: item.title,
-      description: item.description,
-      dependencies: item.dependencies,
-      devDependencies: item.devDependencies,
-      registryDependencies: item.registryDependencies,
-      files: filesWithContent,
-    };
-
-    const hookOutputPath = path.join(outputPath, `${item.name}.json`);
-    const json = JSON.stringify(hookJson, null, 2) + "\n";
-    if (Buffer.byteLength(json) > MAX_JSON_BYTES)
-      throw new Error("Built hook exceeds 4 MiB");
-    await writeAtomic(cwd, hookOutputPath, json, true);
-    builtCount++;
-
-    console.log(chalk.green(`✓ Built ${item.name}`));
+  } finally {
+    for (const file of staged) await file.discard();
   }
 
-  console.log(chalk.green(`\n✅ Successfully built ${builtCount} hooks`));
+  console.log(chalk.green(`\n✅ Successfully built ${staged.length} hooks`));
 }

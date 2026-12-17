@@ -2,11 +2,12 @@ import fs from "fs-extra";
 import os from "os";
 import path from "path";
 import { execFileSync, spawnSync } from "child_process";
+import { spawnSync as runManager } from "cross-spawn";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 function runNodeCli(args: string[], cwd: string): void {
   execFileSync(
-    "node",
+    process.execPath,
     [path.join(process.cwd(), "dist", "index.js"), ...args],
     {
       cwd,
@@ -19,11 +20,9 @@ describe("compiled cli", () => {
   let tempDir: string;
 
   beforeAll(() => {
-    const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-    execFileSync(npmCommand, ["run", "build"], {
-      cwd: process.cwd(),
-      stdio: "pipe",
-    });
+    const build = runManager("npm", ["run", "build"], { encoding: "utf8" });
+    if (build.error) throw build.error;
+    if (build.status !== 0) throw new Error(build.stderr);
   }, 30000);
 
   afterEach(async () => {
@@ -31,6 +30,71 @@ describe("compiled cli", () => {
       await fs.remove(tempDir);
     }
   });
+
+  it("redacts URLs and terminal controls in argument parser errors", () => {
+    for (const args of [
+      ["https://example.org/hook.json?token=secret"],
+      ["view", "--format", "https://user:secret@example.org/h.json"],
+      ["add", "--bad\x1b[2J"],
+    ]) {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(process.cwd(), "dist/index.js"), ...args],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).not.toContain("secret");
+      expect(result.stderr).not.toContain("\x1b[2J");
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "launches an external package manager through the compiled CLI",
+    async () => {
+      tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "uselab-manager-"));
+      const cwd = path.join(tempDir, "project");
+      const bin = path.join(tempDir, "bin");
+      const local = path.join(cwd, "node_modules", ".bin");
+      await fs.outputJson(path.join(cwd, "package.json"), { name: "fixture" });
+      await fs.outputJson(path.join(cwd, "input.json"), {
+        name: "use-test",
+        type: "registry:hook",
+        dependencies: ["react"],
+        files: [
+          { type: "registry:hook", path: "test.js", content: "export {}" },
+        ],
+      });
+      await fs.outputFile(path.join(local, "npm"), "#!/bin/sh\nexit 77\n", {
+        mode: 0o755,
+      });
+      await fs.outputFile(
+        path.join(bin, "npm"),
+        '#!/bin/sh\nprintf "%s\\n" "$@" > args.txt\n',
+        { mode: 0o755 },
+      );
+      execFileSync(
+        process.execPath,
+        [
+          path.join(process.cwd(), "dist/index.js"),
+          "add",
+          "input.json",
+          "--yes",
+        ],
+        {
+          cwd,
+          stdio: "pipe",
+          env: {
+            ...process.env,
+            USELAB_OFFLINE: "0",
+            PATH: [local, bin].join(path.delimiter),
+          },
+        },
+      );
+      expect(await fs.readFile(path.join(cwd, "args.txt"), "utf8")).toBe(
+        "add\n--ignore-scripts\n--no-audit\nreact\n",
+      );
+    },
+  );
 
   it("builds and installs js hooks correctly through the compiled cli", async () => {
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "uselab-dist-cli-"));

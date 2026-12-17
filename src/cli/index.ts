@@ -2,9 +2,13 @@ import chalk from "chalk";
 import { Command, CommanderError, Option } from "commander";
 
 import { CLI_CONFIG } from "../core/config";
+import { diagnostic } from "./diagnostics";
 
 export function createProgram(): Command {
-  const program = new Command().exitOverride();
+  const program = new Command().exitOverride().configureOutput({
+    outputError: (message, write) =>
+      write(diagnostic(message.trimEnd()) + "\n"),
+  });
 
   program
     .name(CLI_CONFIG.name)
@@ -187,7 +191,7 @@ export async function runCLI(argv: string[] = process.argv): Promise<void> {
     }
     const message =
       error instanceof Error ? error.message : "Unexpected failure";
-    console.error(chalk.red("Error: " + message));
+    console.error(chalk.red("Error: " + diagnostic(message)));
     process.exitCode =
       error instanceof Error &&
       "exitCode" in error &&

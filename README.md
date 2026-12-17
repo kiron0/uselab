@@ -98,8 +98,13 @@ Use `--yes` to approve package installation without prompting. **Replacing chang
 - Review hook code and packages before using them. Installing a hook adds executable source to your project. A valid manifest cannot establish that the code is trustworthy.
 - Use a registry name, a local JSON file or a direct HTTPS URL without embedded credentials or redirects. Avoid putting secrets in command arguments, which can appear in shell history. Registry dependencies are fetched by name from UseKit.
 - The CLI accepts registry package names with optional tags or simple versions such as `react@^19.0.0`. It asks the detected package manager to skip installation scripts. Some dependencies may need a separate, reviewed build step.
+- Run `add` in a trusted project. Package managers can load project configuration and plugins. Install the manager on your system PATH outside the project. The CLI excludes project binaries and forwards selected system, proxy, registry and toolchain settings. For private packages, use standard registry configuration or `NPM_TOKEN`, `NODE_AUTH_TOKEN` or `YARN_NPM_AUTH_TOKEN`. Custom environment variables used by registry configuration may be unavailable.
 - Hook destinations must be project subdirectories. Registry builds read JavaScript and TypeScript source files inside the project. Symlinks are rejected along build and install paths. Registry responses and hook manifests are limited to 4 MiB, with 1 MiB per installed source file.
-- On failure, the CLI attempts to restore changed hook files and the local manifest and lockfiles for the selected package manager. Package caches, `node_modules` and parent workspace files may still change.
+- On failure, the CLI attempts to restore changed hook files and the local manifest and lockfiles for the selected package manager. It skips hook files edited after installation. Avoid concurrent changes to package metadata. Package caches, `node_modules` and parent workspace files may still change.
+
+### Building registries
+
+Use a dedicated output directory inside the project. Builds reject hidden directories, `node_modules`, hard-linked sources, invalid UTF-8 and output names reserved for project metadata. Only matching hook JSON can be replaced. The CLI stages all outputs before replacing files, so a missing source or transpilation error leaves the previous build intact. Each replacement is atomic. A filesystem failure during the final replacements can still leave a partial build.
 
 ## How It Works
 
@@ -149,7 +154,7 @@ By default, hooks go to:
 
 ## Development
 
-Install the locked dependencies with `bun install --frozen-lockfile`. Run `bun run check` for type checks, tests and a compiled CLI smoke test. Use `bun audit` to check dependency advisories and `npm pack --dry-run` to inspect the publishable files.
+Install the locked dependencies with `bun install --frozen-lockfile`. Run `bun run check` for type checks, tests and a compiled CLI smoke test. Use `bun audit` to check dependency advisories and `npm pack --dry-run` to inspect the publishable files. The npm `prepublishOnly` script runs the checks again before publishing.
 
 ## Documentation
 

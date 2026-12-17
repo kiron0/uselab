@@ -1,5 +1,7 @@
 import chalk from "chalk";
 import path from "path";
+import { once } from "node:events";
+import { diagnostic } from "./diagnostics";
 
 import { CLI_CONFIG } from "../core/config";
 import {
@@ -157,7 +159,9 @@ export async function handleAddCommand(
           "Failed to install " +
             label +
             ": " +
-            (error instanceof Error ? error.message : "Unknown error"),
+            diagnostic(
+              error instanceof Error ? error.message : "Unknown error",
+            ),
         ),
       );
     }
@@ -219,7 +223,8 @@ export async function handleViewCommand(
 ): Promise<void> {
   const { fetchRegistryItem, formatHookName, validateHookName } =
     await import("../core/utils");
-  const jsonResults: unknown[] = [];
+  let json = "";
+  let streamed = false;
 
   if (!hooks || hooks.length === 0) {
     if (options.format === "json") return console.log("[]");
@@ -248,7 +253,19 @@ export async function handleViewCommand(
     try {
       const hookData = await fetchRegistryItem(hookName);
       if (options.format === "json") {
-        jsonResults.push(hookData);
+        if (hooks.length === 1) json = JSON.stringify(hookData, null, 2);
+        else {
+          json +=
+            (streamed || json ? ",\n" : "[\n") +
+            JSON.stringify(hookData, null, 2);
+          // Avoid retaining every source variant in a large multi-hook view.
+          if (json.length >= 256 * 1024) {
+            if (!process.stdout.write(json))
+              await once(process.stdout, "drain");
+            streamed = true;
+            json = "";
+          }
+        }
         continue;
       }
 
@@ -308,15 +325,20 @@ export async function handleViewCommand(
           console.log();
           console.log(chalk.gray(`  Code Preview (${previewLabel}):`));
           console.log(chalk.gray("  " + "─".repeat(50)));
-          const lines = previewFile.content.split(/\r?\n/);
+          const lines = previewFile.content.split(/\r?\n/, 21);
           lines.slice(0, 20).forEach((line) => {
             console.log(
               "  " +
-                line.replace(/[\p{Cc}\p{Cf}]/gu, (c) => (c === "\t" ? c : "�")),
+                line
+                  .slice(0, 1000)
+                  .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) =>
+                    c === "\t" ? c : "�",
+                  ) +
+                (line.length > 1000 ? "…" : ""),
             );
           });
           if (lines.length > 20) {
-            console.log(chalk.gray(`  ... (${lines.length - 20} more lines)`));
+            console.log(chalk.gray("  ... (more lines omitted)"));
           }
           console.log(chalk.gray("  " + "─".repeat(50)));
         }
@@ -332,22 +354,15 @@ export async function handleViewCommand(
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(
-        chalk.red(`Failed to fetch hook '${hookName}': ${message}`),
+        chalk.red(`Failed to fetch hook '${hookName}': ${diagnostic(message)}`),
       );
       process.exitCode = 1;
     }
   }
 
   if (options.format === "json") {
-    console.log(
-      JSON.stringify(
-        hooks.length === 1 && jsonResults.length === 1
-          ? jsonResults[0]
-          : jsonResults,
-        null,
-        2,
-      ),
-    );
+    if (hooks.length > 1 && (streamed || json)) json += "\n]";
+    console.log(json || "[]");
     return;
   }
 

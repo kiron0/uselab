@@ -1,4 +1,12 @@
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  rm,
+  writeFile,
+  readFile,
+  symlink,
+  readdir,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sha256, parseManifest } from "../src/core/manifest";
@@ -138,6 +146,56 @@ describe("website registry", () => {
       "Invalid registry manifest",
     );
   });
+
+  it("rejects an oversized checksum map before reading entries", () => {
+    const hooks = Object.fromEntries(
+      Array.from({ length: 10001 }, (_, i) => [i, initial.index]),
+    );
+    const get = vi.fn(() => initial.index);
+    Object.defineProperty(hooks, "0", { get });
+    expect(() => parseManifest({ ...initial, hooks })).toThrow(
+      "Invalid registry manifest",
+    );
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("shares concurrent hook requests and retries after a failed download", async () => {
+    request
+      .mockResolvedValueOnce(Response.json(initial))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json(hook));
+    const api = client();
+    const pair = () =>
+      Promise.all([
+        api.fetchRegistryItem("use-test"),
+        api.fetchRegistryItem("use-test"),
+      ]);
+    await expect(pair()).rejects.toThrow("checksum mismatch");
+    await expect(pair()).resolves.toEqual([hook, hook]);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not follow a symlinked cache parent", async () => {
+    const link = path.join(dir, "uselab");
+    await symlink(dir, link, "dir");
+    const cache = new RegistryCache(path.join(link, "v1"));
+    await cache.write("manifest", Buffer.from("ignored"));
+    expect(await readdir(dir)).toEqual(["uselab"]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "ignores cache manifests writable by other users",
+    async () => {
+      const file = path.join(dir, "manifest.json");
+      await writeFile(file, JSON.stringify({ manifest: initial }));
+      await chmod(file, 0o666);
+      await expect(client(true).fetchRegistryIndex()).rejects.toThrow(
+        "No cached registry manifest",
+      );
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
 
   it("uses one release per command and a shared index, including simultaneous requests", async () => {
     request

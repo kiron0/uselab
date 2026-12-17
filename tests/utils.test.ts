@@ -45,6 +45,8 @@ describe("utils", () => {
     expect(formatHookName("useCounter")).toBe("use-counter");
     expect(formatHookName("use counter")).toBe("use-counter");
     expect(formatHookName("use_counter")).toBe("use-counter");
+    expect(formatHookName("useURLSearchParams")).toBe("use-url-search-params");
+    expect(formatHookName("useWeb3Provider")).toBe("use-web3-provider");
   });
 
   it("detects registry, local, and url hook sources", () => {
@@ -365,6 +367,12 @@ export const useCounter = () => 1;
     );
   });
 
+  it("handles long whitespace runs after a non-directive string", () => {
+    const input = '"use client"' + " ".repeat(100_000) + "+ value";
+    expect(removeUseClientDirective(input)).toBe(input);
+    expect(removeUseClientDirective('"use client"  ;  \r\ntext')).toBe("text");
+  });
+
   it("rejects hidden, absolute, traversing and non-source hook targets", () => {
     for (const target of [
       ".env",
@@ -388,6 +396,9 @@ export const useCounter = () => 1;
       "../other",
       ".git/hooks",
       "node_modules/pkg",
+      "node_modules./pkg",
+      "hooks:stream",
+      "aux/hooks",
       "",
     ]) {
       await fs.writeJson(path.join(tempDir, "uselab.json"), { hooks });

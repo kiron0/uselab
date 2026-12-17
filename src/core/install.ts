@@ -2,7 +2,7 @@ import chalk from "chalk";
 import fs from "fs-extra";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { inspectPath, MAX_FILE_BYTES, writeAtomic } from "./files";
+import { inspectPath, MAX_FILE_BYTES, readBytes, writeAtomic } from "./files";
 import {
   fetchHookFromUrl,
   fetchRegistryItem,
@@ -84,6 +84,7 @@ async function planInstall(
   next: boolean,
 ) {
   const visited = new Set([formatHookName(root.name)]);
+  const pending: string[] = [];
   const files = new Map<string, string>();
   const packages = new Map<string, { spec: string; dev: boolean }>();
   let firstTarget: string | undefined;
@@ -101,7 +102,7 @@ async function planInstall(
     if (packages.size > 256) throw new Error("Too many package dependencies");
   }
 
-  async function visit(item: RegistryItem) {
+  function visit(item: RegistryItem) {
     for (const spec of item.dependencies ?? []) addPackage(spec, false);
     for (const spec of item.devDependencies ?? []) addPackage(spec, true);
     if (!item.files?.length)
@@ -119,31 +120,35 @@ async function planInstall(
       const target = resolveHookInstallPath(hooksDir, file.path, file.target);
       if (file.content === undefined)
         throw new Error("Missing file content for " + item.name);
-      const content = next
-        ? file.content
-        : removeUseClientDirective(file.content);
-      const size = Buffer.byteLength(content);
+      const size = Buffer.byteLength(file.content);
       bytes += size;
       if (
         size > MAX_FILE_BYTES ||
         bytes > 16 * MAX_FILE_BYTES ||
-        files.size >= 512
+        (!files.has(target) && files.size >= 512)
       )
         throw new Error("Hook files exceed installation limits");
+      const content = next
+        ? file.content
+        : removeUseClientDirective(file.content);
       if (files.has(target) && files.get(target) !== content)
         throw new Error("Conflicting hook target: " + target);
       files.set(target, content);
       firstTarget ??= target;
     }
-    for (const rawName of item.registryDependencies ?? []) {
-      const name = formatHookName(rawName);
-      if (visited.has(name)) continue;
-      if (visited.size >= 64) throw new Error("Too many registry dependencies");
-      visited.add(name);
-      await visit(await loadRegistryHook(name));
-    }
+    const dependencies = item.registryDependencies ?? [];
+    for (let i = dependencies.length - 1; i >= 0; i--)
+      pending.push(formatHookName(dependencies[i]));
   }
-  await visit(root);
+  // Keep only the selected variant alive while walking the dependency graph.
+  visit(root);
+  while (pending.length) {
+    const name = pending.pop()!;
+    if (visited.has(name)) continue;
+    if (visited.size >= 64) throw new Error("Too many registry dependencies");
+    visited.add(name);
+    visit(await loadRegistryHook(name));
+  }
   const specs = [...packages.values()];
   return {
     files,
@@ -157,6 +162,7 @@ interface Backup {
   file: string;
   original?: Buffer;
   mode?: number;
+  installed?: string;
 }
 
 async function snapshot(
@@ -167,12 +173,25 @@ async function snapshot(
   const stat = await inspectPath(cwd, file);
   if (!stat) return { file };
   if (stat.size > limit) throw new Error("File too large to back up: " + file);
-  return { file, original: await fs.readFile(file), mode: stat.mode & 0o777 };
+  return {
+    file,
+    original: await readBytes(file, limit, stat),
+    mode: stat.mode & 0o777,
+  };
 }
 
 async function rollback(cwd: string, backups: Backup[]) {
-  for (const { file, original, mode } of backups.reverse()) {
+  for (const { file, original, mode, installed } of backups.reverse()) {
     try {
+      if (installed !== undefined) {
+        const current = await snapshot(cwd, file, MAX_FILE_BYTES);
+        if (!current.original?.equals(Buffer.from(installed))) {
+          console.error(
+            chalk.yellow("Skipped rollback of changed file: " + file),
+          );
+          continue;
+        }
+      }
       if (original !== undefined)
         await writeAtomic(cwd, file, original, true, mode);
       else if (await inspectPath(cwd, file)) await fs.unlink(file);
@@ -262,7 +281,7 @@ async function applyPlan(
         content,
         backup.original !== undefined,
       );
-      undo.push(backup);
+      undo.push({ ...backup, installed: content });
     }
     if (specs.length) {
       const manager = await getPackageManager(cwd);

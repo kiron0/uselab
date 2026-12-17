@@ -52,15 +52,24 @@ async function fetchBytes(
       throw new RegistryError("Registry response exceeds 4 MiB");
     }
 
-    const chunks: Uint8Array[] = [];
+    // Bound retained memory even when the body arrives in tiny chunks.
+    let bytes = Buffer.alloc(0);
     let size = 0;
     for await (const chunk of response.body) {
-      size += chunk.byteLength;
-      if (size > MAX_JSON_BYTES)
+      const end = size + chunk.byteLength;
+      if (end > MAX_JSON_BYTES)
         throw new RegistryError("Registry response exceeds 4 MiB");
-      chunks.push(chunk);
+      if (end > bytes.length) {
+        const next = Buffer.allocUnsafe(
+          Math.min(MAX_JSON_BYTES, Math.max(8192, end, bytes.length * 2)),
+        );
+        bytes.copy(next, 0, 0, size);
+        bytes = next;
+      }
+      bytes.set(chunk, size);
+      size = end;
     }
-    return Buffer.concat(chunks, size);
+    return bytes.subarray(0, size);
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof RegistryError) throw error;
@@ -192,6 +201,7 @@ export function createRegistryClient({
   ) {
     signal?.throwIfAborted();
     const cached = await cache.read(hash);
+    signal?.throwIfAborted();
     if (cached && sha256(cached) === hash) return decode(cached);
     if (offline)
       throw new RegistryError("Verified file unavailable offline: " + file);
@@ -227,11 +237,12 @@ export function createRegistryClient({
     );
   }
 
-  async function fetchRegistryItem(name: string, signal?: AbortSignal) {
+  async function loadItem(name: string, signal?: AbortSignal) {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 128)
       throw new RegistryError("Invalid hook name");
     signal?.throwIfAborted();
     const state = await current();
+    signal?.throwIfAborted();
     const hooks = state.hooks;
     if (!Object.hasOwn(hooks, name))
       throw new RegistryError("Hook not found in registry", 404);
@@ -241,6 +252,17 @@ export function createRegistryClient({
     if (item.name !== name)
       throw new RegistryError("Registry returned a different hook name");
     return item;
+  }
+
+  const pending = new Map<string, Promise<RegistryItem>>();
+  function fetchRegistryItem(name: string, signal?: AbortSignal) {
+    // A cancellable call has its own lifetime and must not cancel other callers.
+    if (signal) return loadItem(name, signal);
+    const running = pending.get(name);
+    if (running) return running;
+    const request = loadItem(name).finally(() => pending.delete(name));
+    pending.set(name, request);
+    return request;
   }
 
   async function loadIndex() {

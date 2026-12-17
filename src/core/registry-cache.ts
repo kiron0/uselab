@@ -1,7 +1,13 @@
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { inspectPath, MAX_JSON_BYTES, writeAtomic } from "./files";
+import { inspectPath, MAX_JSON_BYTES, readBytes, writeAtomic } from "./files";
+
+function trusted(stat: import("node:fs").Stats) {
+  return (
+    !process.getuid || (stat.uid === process.getuid() && !(stat.mode & 0o022))
+  );
+}
 
 function defaultDirectory() {
   if (process.env.USELAB_NO_CACHE === "1") return false;
@@ -19,13 +25,17 @@ export class RegistryCache {
   ) {}
 
   private async file(name: string) {
-    if (!this.directory) return;
-    const stat = await lstat(this.directory).catch(
-      (e: NodeJS.ErrnoException) => {
+    if (!this.directory || !/^(?:manifest|[a-f0-9]{64})$/.test(name)) return;
+    // Offline mode trusts the cached manifest itself, including its hashes.
+    const dirs = [this.directory];
+    if (path.basename(this.directory) === "v1")
+      dirs.unshift(path.dirname(this.directory));
+    for (const dir of dirs) {
+      const stat = await lstat(dir).catch((e: NodeJS.ErrnoException) => {
         if (e.code !== "ENOENT") throw e;
-      },
-    );
-    if (stat && !stat.isDirectory()) return;
+      });
+      if (stat && (!stat.isDirectory() || !trusted(stat))) return;
+    }
     return path.join(this.directory, name + ".json");
   }
 
@@ -34,8 +44,8 @@ export class RegistryCache {
       const file = await this.file(name);
       if (!file || !this.directory) return;
       const stat = await inspectPath(this.directory, file);
-      if (!stat || stat.size > MAX_JSON_BYTES) return;
-      return await readFile(file);
+      if (!stat || !trusted(stat) || stat.nlink !== 1) return;
+      return await readBytes(file, MAX_JSON_BYTES, stat);
     } catch {
       return;
     }
@@ -44,8 +54,10 @@ export class RegistryCache {
   async write(name: string, bytes: Buffer) {
     try {
       const file = await this.file(name);
-      if (file && this.directory)
+      if (file && this.directory) {
+        await mkdir(this.directory, { recursive: true, mode: 0o700 });
         await writeAtomic(this.directory, file, bytes, true, 0o600);
+      }
     } catch {}
   }
 }

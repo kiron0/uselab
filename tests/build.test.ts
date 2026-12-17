@@ -471,6 +471,83 @@ describe("buildRegistry", () => {
     ).toBe(false);
   });
 
+  it("does not embed hard-linked secrets or silently corrupt invalid UTF-8", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const options = await writeFixture("fixture.js");
+    const source = path.join(tempDir, "fixture.js");
+    const secret = path.join(tempDir, ".env");
+    await fs.writeFile(secret, "PRIVATE=secret");
+    await fs.link(secret, source);
+    await expect(buildRegistry(options)).rejects.toThrow("hard-linked");
+    await fs.unlink(source);
+    await fs.writeFile(source, Buffer.from([0xff]));
+    await expect(buildRegistry(options)).rejects.toThrow("Invalid UTF-8");
+    expect(
+      await fs.pathExists(path.join(tempDir, "dist/use-fixture.json")),
+    ).toBe(false);
+  });
+
+  it("protects metadata and unrelated JSON in nested output directories", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const options = await writeFixture("fixture.js");
+    await fs.writeFile(path.join(tempDir, "fixture.js"), "export {}");
+    const input = path.join(tempDir, options.registry);
+    const definition = await fs.readJson(input);
+    for (const name of ["package", "tsconfig", "package-lock", "use-fixture"]) {
+      definition.items[0].name = name;
+      await fs.writeJson(input, definition);
+      const target = path.join(tempDir, "dist", name + ".json");
+      await fs.outputJson(target, { original: true });
+      await expect(buildRegistry(options)).rejects.toThrow(
+        /metadata|unrelated/,
+      );
+      expect(await fs.readJson(target)).toEqual({ original: true });
+    }
+    await expect(
+      buildRegistry({ ...options, output: "node_modules/pkg" }),
+    ).rejects.toThrow("output directory");
+  });
+
+  it("keeps the previous build intact when a later hook fails validation", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const options = await writeFixture("fixture.js");
+    const source = path.join(tempDir, "fixture.js");
+    await fs.writeFile(source, "before");
+    await buildRegistry(options);
+    await fs.writeFile(source, "after");
+    const input = path.join(tempDir, options.registry);
+    const definition = await fs.readJson(input);
+    definition.items.push({
+      ...definition.items[0],
+      name: "use-broken",
+      files: [{ type: "registry:hook", path: "missing.ts" }],
+    });
+    await fs.writeJson(input, definition);
+    await expect(buildRegistry(options)).rejects.toThrow("File not found");
+    const output = path.join(tempDir, "dist/use-fixture.json");
+    expect((await fs.readJson(output)).files[0].content).toBe("before");
+    expect(await fs.readdir(path.dirname(output))).toEqual([
+      "use-fixture.json",
+    ]);
+    await fs.writeFile(path.join(tempDir, "missing.ts"), "export {}");
+    await buildRegistry(options);
+    expect((await fs.readJson(output)).files[0].content).toBe("after");
+  });
+
+  it("rewrites relative CommonJS imports and preserves shadowed require calls", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const options = await writeFixture("fixture.cts");
+    await fs.writeFile(
+      path.join(tempDir, "fixture.cts"),
+      'const x = require("./other.cts"); function local(require: any){ return require("./keep.ts") }',
+    );
+    await buildRegistry(options);
+    const hook = await fs.readJson(path.join(tempDir, "dist/use-fixture.json"));
+    expect(hook.files[0].variants.js.path).toBe("fixture.cjs");
+    expect(hook.files[0].variants.js.content).toContain("./other.cjs");
+    expect(hook.files[0].variants.js.content).toContain("./keep.ts");
+  });
+
   it("does not follow symlinks in output paths", async () => {
     const options = await writeFixture("fixture.js");
     const outside = path.join(tempDir, "other.json");
