@@ -164,6 +164,12 @@ ESLint uses Babel to parse TypeScript. The TypeScript compiler checks undefined 
 
 Use `bun audit` to check dependency advisories and `npm pack --dry-run` to inspect the publishable files. The npm `prepublishOnly` script runs the checks again before publishing.
 
+## CI and releases
+
+Pull requests and pushes to `main` run checks on Linux with Node 22, 24 and 26 and on macOS and Windows with Node 24. CI also audits dependencies and tests the packed CLI in a clean project.
+
+After CI passes on a push to `main`, the Release workflow creates a GitHub release for the version in `package.json` if it is missing. You can also run Release manually on `main`. The workflow tags the verified commit as `v<version>` and refuses to move an existing tag. It uses the matching `## [version]` section of `CHANGELOG.md` when available and otherwise generates notes through GitHub. Publishing to npm remains a separate step.
+
 ## Documentation
 
 For full docs and the hook registry:
