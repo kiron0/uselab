@@ -28,6 +28,10 @@
   ],
   "author": "Toufiq Hasan Kiron",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kiron0/uselab.git"
+  },
   "homepage": "https://usekit.kiron.dev",
   "engines": {
     "node": "^22.18.0 || >=24.11.0"
