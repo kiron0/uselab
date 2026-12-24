@@ -1,145 +1,84 @@
-# uselab CLI
+<div align="center">
 
-A simple CLI for adding UseKit hooks to React projects.
+<img src="https://usekit.kiron.dev/apple-touch-icon.png" alt="" width="96" height="96">
+
+# uselab
+
+Add React hooks to your project as files you own.<br>
+Pick from more than 170 [useKit](https://usekit.kiron.dev) hooks, and uselab copies the source into your hooks folder, in TypeScript or JavaScript.
+
+[Website](https://usekit.kiron.dev) · [Browse hooks](https://usekit.kiron.dev/docs/hooks) · [CLI guide](https://usekit.kiron.dev/docs/cli) · [Changelog](https://usekit.kiron.dev/docs/changelog)
 
 [![npm version](https://img.shields.io/npm/v/uselab.svg)](https://www.npmjs.com/package/uselab)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![MIT license](https://img.shields.io/npm/l/uselab.svg)](https://opensource.org/licenses/MIT)
 
-## Installation
+</div>
 
-Requires Node.js 22.18 or later in the 22.x line, or Node.js 24.11 or newer.
+## Quick start
 
-```bash
-npm install -g uselab
-```
-
-Or run it directly:
-
-```bash
-npx uselab@latest --help
-```
-
-## Upgrading from 1.x
-
-Check your Node version before upgrading. In unattended installs, add `--overwrite` only when you intend to replace changed files. Move external or symlinked output paths into the project and use direct HTTPS addresses for remote hooks. Check the [installation safeguards](#installing-safely) if a package needs install scripts.
-
-## Quick Start
-
-1. Initialize your project:
+You need Node.js 22.18 or later in the 22.x line, or 24.11 or newer. Run these next to your `package.json`:
 
 ```bash
 npx uselab@latest init
-```
-
-2. Add a hook:
-
-```bash
-npx uselab@latest add use-network-status
-```
-
-3. See available hooks:
-
-```bash
-npx uselab@latest list
-```
-
-## Common Commands
-
-Add a hook:
-
-```bash
 npx uselab@latest add use-battery
 ```
 
-Force JavaScript:
-
-```bash
-npx uselab@latest add use-battery --js
+```text
+Hook "use-battery" installed successfully! (1 files changed)
+Track the battery status of a user's device with useBattery.
+import { useBattery } from "./src/hooks/use-battery"
 ```
 
-Force TypeScript:
+The hook is now a normal file in your project. Read it, change it, and commit it like the rest of your code.
+
+## Look before you add
+
+Search by word, then read the source before anything is written to your project.
 
 ```bash
-npx uselab@latest add use-battery --ts
+npx uselab@latest search network
+npx uselab@latest view use-network-status
 ```
 
-Preview a hook:
+## And the rest
 
-```bash
-npx uselab@latest view use-battery
-```
+| Feature                      | Details                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| **TypeScript or JavaScript** | Detected from your project. Use `--ts` or `--js` to choose                          |
+| **Keeps your edits**         | A file you changed is replaced only if you confirm or pass `--overwrite`            |
+| **Installs what's needed**   | Adds the packages a hook depends on with your own package manager                   |
+| **Always current**           | New hooks appear without updating the CLI                                           |
+| **Checked downloads**        | Every file from useKit must match its SHA-256 hash                                  |
+| **Works offline**            | Hooks you have already fetched can be added without a connection                    |
+| **Your own hooks**           | Add from a local JSON file or an HTTPS URL, and build a registry with `build`       |
+| **Scripts**                  | JSON output for `list`, `search` and `view`, and an exit code that reports failures |
 
-Search hooks:
+## Commands
 
-```bash
-npx uselab@latest search battery
-```
+| Command                  | What it does                                   |
+| ------------------------ | ---------------------------------------------- |
+| `uselab init`            | Create or update `uselab.json`                 |
+| `uselab add <hooks...>`  | Add one or more hooks                          |
+| `uselab view <hooks...>` | Show the source of a hook before you add it    |
+| `uselab list`            | List the available hooks                       |
+| `uselab search [query]`  | Find hooks by word                             |
+| `uselab build`           | Build registry files from a registry JSON file |
 
-Build registry files:
+Run any command with `--help` to see all of its options. For the shorter `uselab` command, install it with `npm install -g uselab`.
 
-```bash
-npx uselab@latest build --registry registry.json --output dist
-```
+### Options for `add`
 
-### Automation
+| Option         | Default            | Purpose                                                      |
+| -------------- | ------------------ | ------------------------------------------------------------ |
+| `--ts`, `--js` | Detected           | Choose the language                                          |
+| `-p`, `--path` | From `uselab.json` | Put the hook in another folder                               |
+| `-y`, `--yes`  | Off                | Install packages without asking. Does not replace your files |
+| `--overwrite`  | Off                | Replace files that differ                                    |
+| `-c`, `--cwd`  | The current folder | Run in another project                                       |
 
-Use JSON output for scripts. An empty list or search returns an empty array.
+## Settings
 
-```bash
-npx uselab@latest list --format json --skip-limit
-npx uselab@latest search battery --format json
-npx uselab@latest view use-battery --format json
-```
-
-Use `--yes` to approve package installation without prompting. **Replacing changed files requires separate approval** with `--overwrite` or an interactive confirmation. This includes files shared by multiple hooks. Identical files are left alone. A failed hook sets a nonzero exit status and the batch continues.
-
-### Installing safely
-
-- Review hook code and packages before using them. Installing a hook adds executable source to your project. A valid manifest cannot establish that the code is trustworthy.
-- Use a registry name, a local JSON file or a direct HTTPS URL without embedded credentials or redirects. Avoid putting secrets in command arguments, which can appear in shell history. Registry dependencies are fetched by name from UseKit.
-- The CLI accepts registry package names with optional tags or simple versions such as `react@^19.0.0`. It asks the detected package manager to skip installation scripts. Some dependencies may need a separate, reviewed build step.
-- Run `add` in a trusted project. Package managers can load project configuration and plugins. Install the manager on your system PATH outside the project. The CLI excludes project binaries and forwards selected system, proxy, registry and toolchain settings. For private packages, use standard registry configuration or `NPM_TOKEN`, `NODE_AUTH_TOKEN` or `YARN_NPM_AUTH_TOKEN`. Custom environment variables used by registry configuration may be unavailable.
-- Hook destinations must be project subdirectories. Registry builds read JavaScript and TypeScript source files inside the project. Symlinks are rejected along build and install paths. Registry responses and hook manifests are limited to 4 MiB, with 1 MiB per installed source file.
-- On failure, the CLI attempts to restore changed hook files and the local manifest and lockfiles for the selected package manager. It skips hook files edited after installation. Avoid concurrent changes to package metadata. Package caches, `node_modules` and parent workspace files may still change.
-
-### Building registries
-
-Use a dedicated output directory inside the project. Builds reject hidden directories, `node_modules`, hard-linked sources, invalid UTF-8 and output names reserved for project metadata. Only matching hook JSON can be replaced. The CLI stages all outputs before replacing files, so a missing source or transpilation error leaves the previous build intact. Each replacement is atomic. A filesystem failure during the final replacements can still leave a partial build.
-
-## How It Works
-
-- `uselab` installs hooks into your project.
-- It chooses TypeScript or JavaScript automatically based on your project.
-- You can override that choice with `--ts` or `--js`.
-- Existing projects stay simple: initialize once, then add hooks as needed.
-
-## Registry and offline use
-
-Each online command that needs the registry checks [UseKit's current manifest](https://usekit.kiron.dev/registry/v1/manifest.json) once. It uses the same release for the index, selected hooks and their registry dependencies. Newly deployed hooks appear on the next command without a CLI update.
-
-The CLI checks each file against its SHA-256 hash, including cached files. If a download fails or the hash differs, the CLI requests the same file from the exact [UseKit GitHub](https://github.com/kiron0/usekit) commit recorded in the manifest. If the website is unavailable, it uses the last cached manifest. With an empty cache, it resolves the UseKit `main` branch once and fetches checksums and files from that specific commit.
-
-The CLI trusts UseKit and its GitHub repository over HTTPS. Checksums detect corrupt or mismatched files. They cannot protect against a compromised source that also replaces the checksums.
-
-The CLI stores verified public downloads in `$XDG_CACHE_HOME/uselab/v1` or `~/.cache/uselab/v1`. Unchanged files are reused across releases. Use `USELAB_NO_CACHE=1` to bypass the disk cache.
-
-With the CLI already installed, warm the cache before going offline.
-
-```bash
-uselab list --skip-limit
-uselab view use-battery
-USELAB_OFFLINE=1 uselab add use-battery
-```
-
-Offline mode requires all selected hooks and registry dependencies to be cached. It refuses direct URLs and package-manager installs. Local hook JSON and explicit URLs are outside the managed registry and never enter its cache.
-
-### Adding a hook to UseKit
-
-Register the hook in `registry/hooks.ts` in the UseKit repository. Run `bun run build:registry` there and commit the generated `public/k` downloads and `public/registry/v1/checksums.json` alongside the hook. Deploy UseKit as usual. Its build generates the live manifest automatically.
-
-## Configuration
-
-Running `init` creates a `uselab.json` file in your project root:
+`init` creates `uselab.json` in your project root:
 
 ```json
 {
@@ -147,32 +86,25 @@ Running `init` creates a `uselab.json` file in your project root:
 }
 ```
 
-By default, hooks go to:
+The default is `src/hooks` if your project has a `src` folder, and `hooks` if not.
 
-- `src/hooks/` if your project has a `src` folder
-- `hooks/` otherwise
+| Variable            | Purpose                                                         |
+| ------------------- | --------------------------------------------------------------- |
+| `USELAB_OFFLINE=1`  | Use only cached hooks. Packages and direct URLs are not fetched |
+| `USELAB_NO_CACHE=1` | Skip the cache in `~/.cache/uselab/v1`                          |
 
-## Development
+To prepare for working offline, run `uselab list --skip-limit` and `uselab view` for each hook you want while you are connected.
 
-Install the locked dependencies with `bun install --frozen-lockfile`.
+## Good to know
 
-- `bun run lint` checks TypeScript source, tests and `eslint.config.mts`. Warnings fail the check.
-- `bun run lint:fix` applies available ESLint fixes.
-- `bun run check` runs linting, TypeScript checks and tests, including the compiled CLI smoke test.
+- Adding a hook puts code in your project, so review it first, above all when it comes from a URL.
+- Hashes catch damaged or mismatched files. They cannot protect you if the source itself is compromised.
+- Packages are installed with their install scripts turned off. A package that needs one has to be built separately.
+- Hooks must go in a folder inside your project. Symlinks are refused.
+- If an install fails, uselab tries to restore your hook files, `package.json` and lockfile. `node_modules` may still change.
 
-ESLint uses Babel to parse TypeScript. The TypeScript compiler checks undefined names and unused declarations. Prettier handles formatting.
+Coming from 1.x? Read [Upgrading to 2.0](https://usekit.kiron.dev/docs/cli#upgrading-to-20) before you update your scripts: `--yes` no longer replaces changed files.
 
-Use `bun audit` to check dependency advisories and `npm pack --dry-run` to inspect the publishable files. The npm `prepublishOnly` script runs the checks again before publishing.
+## Links
 
-## CI and releases
-
-Pull requests and pushes to `main` run checks on Linux with Node 22, 24 and 26 and on macOS and Windows with Node 24. CI also audits dependencies and tests the packed CLI in a clean project.
-
-After CI passes on a push to `main`, the Release workflow creates a GitHub release for the version in `package.json` if it is missing. You can also run Release manually on `main`. The workflow tags the verified commit as `v<version>` and refuses to move an existing tag. It uses the matching `## [version]` section of `CHANGELOG.md` when available and otherwise generates notes through GitHub. Publishing to npm remains a separate step.
-
-## Documentation
-
-For full docs and the hook registry:
-
-- https://usekit.kiron.dev/docs/cli
-- https://usekit.kiron.dev
+[Website](https://usekit.kiron.dev) · [CLI guide](https://usekit.kiron.dev/docs/cli) · [Report a bug](https://github.com/kiron0/usekit/issues) · [MIT license](https://opensource.org/licenses/MIT)

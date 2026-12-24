@@ -1,6 +1,6 @@
 {
   "name": "uselab",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "CLI tool for installing UseKit hooks",
   "type": "commonjs",
   "bin": {
@@ -27,6 +27,7 @@
     "typescript"
   ],
   "author": "Toufiq Hasan Kiron",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kiron0/uselab.git"
@@ -60,6 +61,7 @@
   },
   "files": [
     "dist/index.js",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ]
 }
